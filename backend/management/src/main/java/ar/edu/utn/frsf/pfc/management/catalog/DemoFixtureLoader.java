@@ -40,6 +40,18 @@ public class DemoFixtureLoader {
         ensureSource("coolant-a");
         ensureBinding(RPM, "rpm-b");
         ensureBinding(COOLANT_TEMPERATURE, "coolant-a");
+        ensureInterval(RPM + ".readInterval", 1);
+        ensureInterval(COOLANT_TEMPERATURE + ".readInterval", 2);
+        ensureInterval(RPM + ".recordInterval", 60);
+        ensureInterval(COOLANT_TEMPERATURE + ".recordInterval", 60);
+    }
+
+    private void ensureInterval(String key, int seconds) {
+        var id = MACHINE_TYPE + "/" + key;
+        ensure("parameter_definition", id, "type_id, parameter_key", "value_type, unit",
+                MACHINE_TYPE, key, "INTEGER", "s");
+        ensure("parameter_assignment", id + "/" + START, "type_id, parameter_key, instance_id, valid_from",
+                "interval_seconds, valid_until", MACHINE_TYPE, key, null, START, seconds, null);
     }
 
     private void ensureDefinition(String id, String name, String unit) {

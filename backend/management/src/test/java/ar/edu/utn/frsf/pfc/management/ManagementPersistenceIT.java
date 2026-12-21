@@ -51,6 +51,7 @@ class ManagementPersistenceIT {
         jdbc.sql("""
                 TRUNCATE machine_type, machine_instance, subsystem_definition, record_definition, data_definition,
                          data_source, data_source_binding, web_machine_association, station_credential_operation,
+                         parameter_definition, parameter_assignment, configuration_version, configuration_result,
                          station_credential, audit_record RESTART IDENTITY
                 """).update();
     }
@@ -108,7 +109,7 @@ class ManagementPersistenceIT {
         assertThat(resolver.findSourceId("000123", "engine.rpm", START.minusNanos(1))).isEmpty();
         assertThat(resolver.findSourceId("000123", "engine.rpm", START)).contains("rpm-b");
         assertThat(resolver.findSourceId("000123", "engine.coolant_temperature", START)).contains("coolant-a");
-        assertThat(auditCount()).isEqualTo(11);
+        assertThat(auditCount()).isEqualTo(19);
         assertThat(jdbc.sql("SELECT DISTINCT actor_type FROM audit_record").query(String.class).single())
                 .isEqualTo("SISTEMA");
     }
@@ -133,7 +134,7 @@ class ManagementPersistenceIT {
             second.get(15, TimeUnit.SECONDS);
         }
         assertThat(countMachines()).isEqualTo(1);
-        assertThat(auditCount()).isEqualTo(11);
+        assertThat(auditCount()).isEqualTo(19);
         var before = auditSnapshot();
         loader.load();
         POSTGRES.provision();

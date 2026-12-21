@@ -29,7 +29,7 @@ NGINX sirve el frontend y reenvía `/api` y `/integration` a Spring Cloud
 Gateway. Gateway conserva el método, la ruta y los parámetros. Las rutas web
 de ingreso, listado y detalle de máquinas llegan a Gestión. Registros recibe
 DATA en `POST /integration/v1/records` y atiende la consulta de últimas lecturas.
-Gateway reserva para Gestión las rutas
+Gateway dirige a Gestión las rutas
 `GET /integration/v1/configuration` y `POST /integration/v1/configuration-results`.
 Las sondas Actuator de los servicios son internas.
 
@@ -230,6 +230,91 @@ docker compose -f infrastructure/platform/compose.yaml run --no-deps --rm -T \
 El comando devuelve `REVOKED` en la primera ejecución y `ALREADY_REVOKED`
 en las siguientes. Gestión audita el alta y la revocación efectivas. En este
 paso se conserva una credencial por par Instancia/productor.
+
+## Configuración inicial de Station
+
+Ejecuta `load-demo-fixture` también sobre instalaciones anteriores al agregado
+de los parámetros. La carga conserva el catálogo compatible y agrega cuatro
+intervalos del Tipo `embolsadora` desde el 15/01/2026 a las 12:00 UTC.
+Son referencias provisionales de P1, sin umbrales físicos. Cada parámetro
+admite enteros positivos en segundos.
+
+Para consultar, informar y enviar DATA, incluye las tres operaciones en el
+alta inicial. En el ejemplo anterior, la línea del servicio queda así:
+
+```sh
+management provision-station 000123 station-01 RECORDS_WRITE CONFIGURATION_READ CONFIGURATION_RESULTS_WRITE
+```
+
+El comando de alta no modifica permisos existentes. Si el par ya tiene
+solo `RECORDS_WRITE`, prepara otra identidad de prueba con su propio secreto
+y usa su identificador de productor en ambas operaciones.
+
+Usa la entrada de plataforma (HTTP local en el puerto 8095, HTTPS en el
+despliegue) con `Authorization: Bearer <credencial de Station>`. Gestión
+comprueba Instancia, productor y permiso de cada operación y registra el
+contacto autenticado. La consulta no acredita la aplicación en Station.
+
+### Consultar la versión efectiva
+
+`GET /integration/v1/configuration?instanceId=000123&producerId=station-01`
+requiere `CONFIGURATION_READ`. Gestión selecciona las asignaciones vigentes
+según la hora del servidor, con inicio inclusivo y fin exclusivo. Para cada
+clave prevalece la asignación de Instancia sobre la de Tipo. Sin todas las
+claves definidas para el Tipo responde `404`. La misma Instancia, vigencia
+y conjunto de valores conservan el identificador de versión. El ejemplo de
+respuesta `200` usa un identificador ilustrativo.
+
+```json
+{
+  "instanceId": "000123",
+  "configVersion": "6978c019-36d4-424d-b4c7-aac6710bc674",
+  "validFrom": "2026-01-15T12:00:00Z",
+  "validUntil": null,
+  "parameters": {
+    "engine.rpm.readInterval": {"value": 1, "type": "INTEGER", "unit": "s", "minimum": 1},
+    "engine.coolant_temperature.readInterval": {"value": 2, "type": "INTEGER", "unit": "s", "minimum": 1},
+    "engine.rpm.recordInterval": {"value": 60, "type": "INTEGER", "unit": "s", "minimum": 1},
+    "engine.coolant_temperature.recordInterval": {"value": 60, "type": "INTEGER", "unit": "s", "minimum": 1}
+  }
+}
+```
+
+### Informar el resultado
+
+`POST /integration/v1/configuration-results` requiere
+`CONFIGURATION_RESULTS_WRITE` y `Content-Type: application/json`. El cuerpo
+admite hasta 4096 bytes. Usa la versión devuelta por Gestión y un
+`resultId` estable por informe.
+
+```json
+{
+  "instanceId": "000123",
+  "producerId": "station-01",
+  "resultId": "informe-001",
+  "configVersion": "6978c019-36d4-424d-b4c7-aac6710bc674",
+  "result": "APPLIED",
+  "appliedConfigVersion": "6978c019-36d4-424d-b4c7-aac6710bc674",
+  "reportedAt": "2026-01-15T12:00:00Z"
+}
+```
+
+Con `APPLIED` las dos versiones coinciden. Con `REJECTED` se incluye
+`reason` y se indica la versión anterior que sigue aplicada, o `null` si
+no hay ninguna. Las versiones deben pertenecer a la Instancia.
+`reportedAt` usa UTC terminado en `Z`, con precisión máxima de microsegundos.
+Se omite o vale `null` si falta una referencia válida. Gestión conserva
+por separado la primera recepción.
+
+La respuesta `204` confirma la persistencia del informe o una repetición
+idéntica. Si se pierde la respuesta, reenvía el mismo contenido. Una versión
+desconocida o la reutilización de `(instanceId, resultId)` con otro contenido
+produce `409`. Un fallo de persistencia devuelve `503` sin confirmación.
+
+Ambas operaciones devuelven `401` ante un Bearer ausente o mal formado,
+`403` ante una credencial no autorizada y `400` ante datos inválidos.
+El informe devuelve `413` por exceso de tamaño y `415` para otros tipos
+de contenido.
 
 ## Consulta interna de autorización desde Registros
 

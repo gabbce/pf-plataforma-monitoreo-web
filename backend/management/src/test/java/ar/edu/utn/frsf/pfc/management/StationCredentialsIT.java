@@ -128,7 +128,7 @@ class StationCredentialsIT {
         var flyway = POSTGRES.bean(Flyway.class);
         flyway.validate();
         assertThat(flyway.info().applied()).extracting(migration -> migration.getVersion().getVersion())
-                .containsExactly("1", "2", "3", "4", "5");
+                .containsExactly("1", "2", "3", "4", "5", "6");
         assertThat(jdbc.sql("SELECT instance_id FROM machine_instance ORDER BY instance_id").query(String.class).list())
                 .containsExactly(INSTANCE, "000124");
         assertThat(jdbc.sql("SELECT logout_csrf_token FROM web_session").query(String.class).single())

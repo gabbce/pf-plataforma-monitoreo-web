@@ -83,7 +83,13 @@ public class StationCredentials {
 
     @Transactional
     public boolean authorizeAndRecordContact(String instanceId, String producerId, byte[] token) {
-        var credentialId = authorizedCredential(instanceId, producerId, StationOperation.RECORDS_WRITE, token, true);
+        return authorizeAndRecordContact(instanceId, producerId, StationOperation.RECORDS_WRITE, token);
+    }
+
+    @Transactional
+    public boolean authorizeAndRecordContact(String instanceId, String producerId, StationOperation operation,
+            byte[] token) {
+        var credentialId = authorizedCredential(instanceId, producerId, operation, token, true);
         if (credentialId.isEmpty()) {
             return false;
         }
