@@ -12,6 +12,8 @@ services:
     environment:
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8090"
+      STATION_INSTANCE_ID: ${STATION_INSTANCE_ID:-000123}
+      STATION_PRODUCER_ID: ${STATION_PRODUCER_ID:-station-01}
     volumes:
       - sqlite_data:/var/lib/station
     healthcheck:

@@ -20,8 +20,9 @@ class SqliteStorageTests {
     Path directory;
 
     @Test
-    void initializesSqliteInConfiguredDirectory() throws Exception {
+    void opensProvisionedSqliteInConfiguredDirectory() throws Exception {
         var database = directory.resolve("station local #1.sqlite");
+        StationAuxiliaryApplication.main(new String[] {"provision-storage", database.toString(), "000123", "station-01"});
 
         try (var context = application(database).run()) {
             assertThat(Files.readAllBytes(database)).startsWith(
@@ -41,6 +42,7 @@ class SqliteStorageTests {
     @Test
     void reportsDownWithoutRecreatingMissingDatabase() throws Exception {
         var database = directory.resolve("station.sqlite");
+        new SqliteDatabase(database, "000123", "station-01").provision();
 
         try (var context = application(database).run()) {
             var indicator = context.getBean(SqliteStorageHealthIndicator.class);
@@ -55,6 +57,7 @@ class SqliteStorageTests {
     private SpringApplicationBuilder application(Path database) {
         return new SpringApplicationBuilder(StationAuxiliaryApplication.class)
                 .web(WebApplicationType.NONE)
-                .properties("station.storage.sqlite-path=" + database);
+                .properties("station.storage.sqlite-path=" + database,
+                        "station.instance-id=000123", "station.producer-id=station-01");
     }
 }

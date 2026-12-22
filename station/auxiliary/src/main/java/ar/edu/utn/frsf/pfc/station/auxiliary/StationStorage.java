@@ -1,0 +1,196 @@
+package ar.edu.utn.frsf.pfc.station.auxiliary;
+
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.number;
+import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.query;
+import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.required;
+import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.update;
+
+@Component
+@ConditionalOnProperty(name = "station.storage.sqlite-path")
+final class StationStorage {
+
+    private final SqliteDatabase database;
+
+    StationStorage(@Value("${station.storage.sqlite-path}") String path,
+            @Value("${station.instance-id}") String instance, @Value("${station.producer-id}") String producer)
+            throws SQLException {
+        database = new SqliteDatabase(Path.of(path), instance, producer);
+        database.recover();
+    }
+
+    void check() throws SQLException {
+        database.check();
+    }
+
+    record Identity(String instanceId, String producerId, long lastSequence) {
+    }
+
+    Identity identity() throws SQLException {
+        return database.read(db -> query(db, "SELECT instance_id, producer_id, last_sequence FROM station_identity",
+                row -> new Identity(row.getString(1), row.getString(2), row.getLong(3))).getFirst());
+    }
+
+    record Configuration(String version, String document) {
+    }
+
+    record Report(String resultId, String version, String result, String appliedVersion, String reason,
+            Instant reportedAt, boolean confirmed) {
+    }
+
+    Optional<Configuration> applied() throws SQLException {
+        return database.read(db -> query(db, """
+                SELECT version, document FROM configuration_version
+                JOIN configuration_state ON version = applied_version
+                """, row -> new Configuration(row.getString(1), row.getString(2))).stream().findFirst());
+    }
+
+    // A null rejection reason means the caller validated and accepted the complete configuration.
+    void decide(Configuration offered, String resultId, Instant reportedAt, String rejection) throws SQLException {
+        database.write(db -> {
+            update(db, "INSERT INTO configuration_version VALUES (?, ?) ON CONFLICT(version) DO NOTHING",
+                    required(offered.version()), offered.document());
+            if (number(db, "SELECT count(*) FROM configuration_version WHERE version = ? AND document = ?",
+                    offered.version(), offered.document()) != 1) {
+                throw new SQLException("Configuration version already has different content");
+            }
+            if (rejection == null) {
+                update(db, "UPDATE configuration_state SET applied_version = ? WHERE id = 1", offered.version());
+            }
+            int inserted = update(db, """
+                    INSERT INTO configuration_result (result_id, version, result, applied_version, reason, reported_at)
+                    SELECT ?, ?, ?, applied_version, ?, ? FROM configuration_state WHERE id = 1
+                    """, required(resultId), offered.version(), rejection == null ? "APPLIED" : "REJECTED",
+                    rejection, reportedAt == null ? null : reportedAt.toString());
+            if (inserted != 1) {
+                throw new SQLException("Missing configuration state");
+            }
+            return null;
+        });
+    }
+
+    List<Report> reports(boolean pendingOnly) throws SQLException {
+        return database.read(db -> query(db, """
+                SELECT result_id, version, result, applied_version, reason, reported_at, confirmed
+                FROM configuration_result WHERE confirmed = 0 OR ? = 0 ORDER BY decision
+                """, row -> new Report(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
+                row.getString(5), row.getString(6) == null ? null : Instant.parse(row.getString(6)),
+                row.getBoolean(7)), pendingOnly ? 1 : 0));
+    }
+
+    void confirmReport(String resultId) throws SQLException {
+        database.write(db -> {
+            if (update(db, "UPDATE configuration_result SET confirmed = 1 WHERE result_id = ?", resultId) != 1) {
+                throw new SQLException("Unknown configuration report");
+            }
+            return null;
+        });
+    }
+
+    record Run(String runId, Instant baseTime, String scenario, long nextPosition) {
+    }
+
+    void start(String runId, Instant baseTime, String scenario) throws SQLException {
+        database.write(db -> update(db, "INSERT INTO scenario_run (run_id, base_time, scenario) VALUES (?, ?, ?)",
+                required(runId), baseTime.toString(), scenario));
+    }
+
+    List<Run> runs() throws SQLException {
+        return database.read(db -> query(db, """
+                SELECT run_id, base_time, scenario, next_position FROM scenario_run ORDER BY rowid
+                """, row -> new Run(row.getString(1), Instant.parse(row.getString(2)), row.getString(3), row.getLong(4))));
+    }
+
+    record Sample(String recordId, Instant occurredAt, String appliedVersion, String definitionId,
+            String subsystemId, BigDecimal value, String unit, String quality) {
+    }
+
+    record Original(String runId, long position, long sequence, Sample sample, String delivery) {
+    }
+
+    long append(String runId, long position, Sample sample) throws SQLException {
+        return database.write(db -> {
+            if (update(db, """
+                    UPDATE scenario_run SET next_position = next_position + 1
+                    WHERE run_id = ? AND next_position = ?
+                    """, runId, position) != 1) {
+                throw new SQLException("Unknown run or stale position");
+            }
+            update(db, "UPDATE station_identity SET last_sequence = last_sequence + 1");
+            long sequence = number(db, "SELECT last_sequence FROM station_identity");
+            int inserted = update(db, """
+                    INSERT INTO operational_record (sequence, record_id, run_id, position, occurred_at,
+                        applied_version, definition_id, subsystem_id, value, unit, quality)
+                    SELECT ?, ?, ?, ?, ?, applied_version, ?, ?, ?, ?, ?
+                    FROM configuration_state WHERE applied_version = ?
+                    """, sequence, required(sample.recordId()), runId, position, sample.occurredAt().toString(),
+                    required(sample.definitionId()), sample.subsystemId(),
+                    sample.value() == null ? null : sample.value().toString(), required(sample.unit()),
+                    sample.quality(), sample.appliedVersion());
+            if (inserted != 1) {
+                throw new SQLException("Configuration missing or changed during generation");
+            }
+            return sequence;
+        });
+    }
+
+    List<Original> records(String runId) throws SQLException {
+        return database.read(db -> query(db, "SELECT * FROM operational_record WHERE run_id = ? ORDER BY position",
+                StationStorage::original, runId));
+    }
+
+    List<Original> pending(int limit) throws SQLException {
+        if (limit < 1) {
+            throw new IllegalArgumentException("Expected a positive batch size");
+        }
+        return database.read(db -> query(db, """
+                SELECT * FROM operational_record WHERE delivery = 'PENDING' ORDER BY sequence LIMIT ?
+                """, StationStorage::original, limit));
+    }
+
+    private static Original original(ResultSet row) throws SQLException {
+        var value = row.getString("value");
+        var sample = new Sample(row.getString("record_id"), Instant.parse(row.getString("occurred_at")),
+                row.getString("applied_version"), row.getString("definition_id"), row.getString("subsystem_id"),
+                value == null ? null : new BigDecimal(value), row.getString("unit"), row.getString("quality"));
+        return new Original(row.getString("run_id"), row.getLong("position"), row.getLong("sequence"),
+                sample, row.getString("delivery"));
+    }
+
+    record Delivery(String recordId, String status, String storageClass, String reason) {
+    }
+
+    void recordDelivery(Delivery delivery) throws SQLException {
+        database.write(db -> {
+            update(db, "INSERT INTO delivery_result (record_id, status, storage_class, reason) VALUES (?, ?, ?, ?)",
+                    delivery.recordId(), delivery.status(), delivery.storageClass(), delivery.reason());
+            var state = switch (delivery.status()) {
+                case "ACCEPTED", "ALREADY_STORED" -> "CONFIRMED";
+                case "REJECTED" -> "REJECTED";
+                default -> null;
+            };
+            if (state != null) {
+                update(db, "UPDATE operational_record SET delivery = ? WHERE record_id = ? AND delivery <> 'CONFIRMED'",
+                        state, delivery.recordId());
+            }
+            return null;
+        });
+    }
+
+    List<Delivery> deliveries(String recordId) throws SQLException {
+        return database.read(db -> query(db, """
+                SELECT status, storage_class, reason FROM delivery_result WHERE record_id = ? ORDER BY attempt
+                """, row -> new Delivery(recordId, row.getString(1), row.getString(2), row.getString(3)), recordId));
+    }
+}
