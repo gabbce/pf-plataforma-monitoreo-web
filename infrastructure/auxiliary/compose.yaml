@@ -8,10 +8,12 @@ services:
       target: auxiliary
       args:
         MODULE: station/auxiliary
-    command: ["--station.storage.sqlite-path=/var/lib/station/station.sqlite"]
     environment:
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8090"
+      STATION_STORAGE_SQLITE_PATH: /var/lib/station/station.sqlite
+      STATION_PLATFORM_URL: ${STATION_PLATFORM_URL:-http://host.docker.internal:8095}
+      STATION_TOKEN_FILE: /run/secrets/station_token
       STATION_INSTANCE_ID: ${STATION_INSTANCE_ID:-000123}
       STATION_PRODUCER_ID: ${STATION_PRODUCER_ID:-station-01}
     volumes:

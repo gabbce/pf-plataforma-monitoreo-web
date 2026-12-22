@@ -12,6 +12,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.number;
 import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.query;
 import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.required;
@@ -21,6 +23,7 @@ import static ar.edu.utn.frsf.pfc.station.auxiliary.SqliteDatabase.update;
 @ConditionalOnProperty(name = "station.storage.sqlite-path")
 final class StationStorage {
 
+    private static final JsonMapper JSON = JsonMapper.builder().build();
     private final SqliteDatabase database;
 
     StationStorage(@Value("${station.storage.sqlite-path}") String path,
@@ -57,13 +60,31 @@ final class StationStorage {
     }
 
     // A null rejection reason means the caller validated and accepted the complete configuration.
-    void decide(Configuration offered, String resultId, Instant reportedAt, String rejection) throws SQLException {
-        database.write(db -> {
-            update(db, "INSERT INTO configuration_version VALUES (?, ?) ON CONFLICT(version) DO NOTHING",
+    boolean decide(Configuration offered, String resultId, Instant reportedAt, String rejection) throws SQLException {
+        return database.write(db -> {
+            int created = update(db, "INSERT INTO configuration_version VALUES (?, ?) ON CONFLICT(version) DO NOTHING",
                     required(offered.version()), offered.document());
-            if (number(db, "SELECT count(*) FROM configuration_version WHERE version = ? AND document = ?",
-                    offered.version(), offered.document()) != 1) {
-                throw new SQLException("Configuration version already has different content");
+            if (created == 0) {
+                var saved = query(db, "SELECT document FROM configuration_version WHERE version = ?",
+                        row -> row.getString(1), offered.version()).getFirst();
+                if (!JSON.readTree(saved).equals(JSON.readTree(offered.document()))) {
+                    throw new SQLException("Configuration version already has different content");
+                }
+                // Compare under the writer lock, including decisions made by another process.
+                if (number(db, "SELECT count(*) FROM configuration_state WHERE applied_version = ?",
+                        offered.version()) == 1) {
+                    if (rejection != null) {
+                        throw new SQLException("Cannot reject the currently applied version");
+                    }
+                    return false;
+                }
+                if (rejection != null && number(db, """
+                        SELECT EXISTS (SELECT 1 FROM configuration_result r CROSS JOIN configuration_state s
+                            WHERE r.version = ? AND r.result = 'REJECTED' AND r.reason = ?
+                              AND r.applied_version IS s.applied_version)
+                        """, offered.version(), rejection) == 1) {
+                    return false;
+                }
             }
             if (rejection == null) {
                 update(db, "UPDATE configuration_state SET applied_version = ? WHERE id = 1", offered.version());
@@ -76,7 +97,7 @@ final class StationStorage {
             if (inserted != 1) {
                 throw new SQLException("Missing configuration state");
             }
-            return null;
+            return true;
         });
     }
 

@@ -37,6 +37,62 @@ la base sin reiniciar la secuencia. Si falta un archivo ya usado, verificar
 primero el montaje y recuperar el volumen original o un respaldo coherente.
 Crear otra base para el mismo productor perdería la continuidad.
 
+## Preparación de la configuración
+
+Preparar el catálogo y la credencial según la [guía de Gestión](../platform/README.md#configuración-inicial-de-station).
+El productor debe tener `CONFIGURATION_READ` y `CONFIGURATION_RESULTS_WRITE`.
+Para enviar DATA necesitará también `RECORDS_WRITE`. La identidad local y la
+provisionada en Gestión deben coincidir, incluidos los ceros del chasis.
+
+En desarrollo, Compose usa la entrada HTTP local de NGINX por
+`host.docker.internal:8095`. Para una plataforma externa, definir
+`STATION_PLATFORM_URL` con el origen HTTPS sin credenciales ni ruta.
+El cliente no sigue redirecciones y solo admite HTTP para el host de Docker
+y el equipo local. Los tiempos de conexión y solicitud son 5 y 10 segundos
+por defecto. Se pueden ajustar con `--station.connect-timeout=5s` y
+`--station.request-timeout=10s` después del nombre del comando.
+
+Usar un archivo de secreto fuera del repositorio, con los 64 caracteres
+hexadecimales de la credencial en minúsculas, accesible por el UID 10001.
+Montarlo en modo de solo lectura únicamente para los comandos de intercambio.
+No usar directamente el archivo cifrado de la guía de Gestión.
+
+```sh
+export STATION_SECRET_PATH=/ruta/protegida/station-token
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps \
+  -v "${STATION_SECRET_PATH:?}:/run/secrets/station_token:ro" auxiliary prepare-configuration
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps auxiliary configuration-status
+```
+
+`prepare-configuration` reenvía los informes pendientes y consulta la versión
+efectiva. Comprueba el destinatario, la vigencia UTC con fin exclusivo y los
+cuatro intervalos de RPM y temperatura de P1. Los intervalos son segundos
+enteros positivos y el registro no puede ser más frecuente que la lectura.
+La vigencia de la oferta se evalúa con el reloj UTC del equipo, independiente
+de la fecha del escenario. El reloj debe estar sincronizado antes de preparar.
+
+Una aplicación válida y el informe `APPLIED` se confirman juntos en SQLite.
+Si se rechazan parámetros identificables se conserva la aplicación anterior y
+se informa `REJECTED` con el motivo. Una respuesta ilegible, una Instancia ajena
+o una versión con contenido contradictorio interrumpen la preparación sin
+sustituir la configuración. Ante un error de preparación el comando termina
+con código distinto de cero. Consultar el estado local para distinguir un
+rechazo de una aplicación con informe aún pendiente.
+
+Solo `204` confirma el informe. Ante una respuesta perdida, reintentar sin
+generar otro identificador ni modificar la marca temporal guardada.
+
+```sh
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps \
+  -v "${STATION_SECRET_PATH:?}:/run/secrets/station_token:ro" auxiliary retry-configuration
+```
+
+`configuration-status` consulta SQLite sin conexión ni secreto y muestra
+la versión aplicada y la cantidad de informes pendientes. Con `NONE` falta
+la primera configuración y la generación dependiente queda inhabilitada.
+La última configuración aplicada se recupera sin repetir la provisión ni
+exigir una nueva conexión. Estos comandos no inician la simulación.
+
 ## Arranque y diagnóstico
 
 Ejecutar desde la raíz del repositorio, con Docker en ejecución.
@@ -115,3 +171,14 @@ reconstruye lecturas del período en que estuvo detenido.
 
 Para ejecutar las pruebas aisladas con archivos temporales y procesos Java
 independientes, usar `./mvnw -pl station/auxiliary -am verify` desde la raíz.
+
+Para comprobar el intercambio con Gateway, Gestión y PostgreSQL, usar Java 25,
+Docker y Python 3 en Linux o WSL. La prueba crea una base temporal, ejecuta
+los JAR en puertos locales y descarta una confirmación después del guardado
+central. También comprueba rechazo, recuperación y revocación. No requiere
+levantar Compose ni usa sus volúmenes.
+
+```sh
+./mvnw -pl backend/management,infrastructure/api-gateway,station/auxiliary -am package
+python3 infrastructure/auxiliary/test_configuration.py
+```
