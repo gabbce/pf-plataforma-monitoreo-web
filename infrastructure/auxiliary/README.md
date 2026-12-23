@@ -23,6 +23,10 @@ en Linux/WSL, dejar libre `127.0.0.1:8095` y ejecutar:
 python3 infrastructure/auxiliary/test_compose.py
 ```
 
+Si el puerto está ocupado, elegir uno local libre mediante
+`PFC_TEST_PORT=18095 python3 infrastructure/auxiliary/test_compose.py`
+(Compose 2.24.4 o posterior para reemplazar la publicación de puertos).
+
 Reservar una red IPv4 privada /24 libre para las cinco subredes temporales
 /27. El valor predeterminado es `10.251.111.0/24`. Si ya está en uso, definir
 `PFC_TEST_SUBNET` con otro rango libre antes de ejecutar la prueba.
@@ -33,9 +37,11 @@ Usa la entrada HTTP local de NGINX desde `host.docker.internal`. En la demo
 configurar `STATION_PLATFORM_URL` con el origen HTTPS de la plataforma y un
 certificado de confianza. La prueba local no verifica el despliegue remoto.
 
-El corte de enlace detiene solo el NGINX de prueba antes del primer envío.
-El verificador recrea el servicio auxiliar con el mismo volumen, comprueba
-los 120 pendientes y restablece la entrada. Desde el host inspecciona una
+El verificador detiene solo el NGINX de prueba y genera la hora completa
+sin enlace. Recrea el auxiliar con el mismo volumen y comprueba los 120
+pendientes. Aísla los intentos con credenciales incorrectas y vuelve a
+iniciar la sincronización sin conexión ni corrida activa. Al restablecer la
+entrada espera las confirmaciones automáticas. Desde el host inspecciona una
 copia de SQLite y consulta las bases de prueba mediante sus contenedores.
 El auxiliar se comunica únicamente por la API. El verificador compara cada
 original con el [escenario](../../station/auxiliary/src/main/resources/engine-scenario.json),
@@ -110,7 +116,8 @@ por defecto. Se pueden ajustar con `--station.connect-timeout=5s` y
 
 Usar un archivo de secreto fuera del repositorio, con los 64 caracteres
 hexadecimales de la credencial en minúsculas, accesible por el UID 10001.
-Montarlo en modo de solo lectura únicamente para los comandos de intercambio.
+Montarlo en modo de solo lectura para el servicio de sincronización y los
+comandos que se comunican con la plataforma.
 No usar directamente el archivo cifrado de la guía de Gestión.
 
 ```sh
@@ -149,10 +156,74 @@ la primera configuración y la generación dependiente queda inhabilitada.
 La última configuración aplicada se recupera sin repetir la provisión ni
 exigir una nueva conexión. Estos comandos no inician la simulación.
 
+## Sincronización automática de DATA
+
+Tras provisionar SQLite y preparar la configuración, exportar
+`STATION_SECRET_PATH` como ruta absoluta al archivo de la credencial con
+permiso `RECORDS_WRITE`. En Bash, desde la raíz:
+
+```bash
+export STATION_SECRET_PATH=/ruta/protegida/station-token
+sync_station=(docker compose -f infrastructure/auxiliary/compose.yaml -f infrastructure/auxiliary/compose.sync.yaml)
+"${sync_station[@]}" up -d --build --wait
+"${sync_station[@]}" logs --tail 50 -f auxiliary
+```
+
+El servicio Java busca pendientes al arrancar y al terminar cada espera.
+Funciona aunque no haya una simulación activa. Se puede iniciar la generación
+desde otra consola con los comandos de [simulación](#simulación-de-mediciones)
+del Compose base, sin montar el secreto en el generador. Ambos contenedores
+deben compartir el proyecto y volumen. Cerrar el seguimiento de logs con
+Ctrl+C deja el servicio activo. Para detenerlo y volver a iniciarlo:
+
+```bash
+"${sync_station[@]}" stop
+"${sync_station[@]}" start --wait
+```
+
+Usar ambos archivos también al recrear el servicio. Aplicar únicamente el
+Compose base con `up` vuelve al funcionamiento local sin envío automático.
+Fuera de Compose se habilita con `station.records.enabled=true` en el servicio
+web del auxiliar, con la ruta SQLite, identidad, URL y archivo de credencial
+configurados. Los procesos de consola nunca arrancan el sincronizador.
+
+| Variable de entorno del servicio | Predeterminado | Uso |
+| --- | --- | --- |
+| `STATION_RECORDS_INTERVAL` | `5s` | Espera mínima tras cada ciclo. No cambia los intervalos de lectura ni de registro. |
+| `STATION_RECORDS_MAX_RECORDS` | `100` | Máximo por selección y solicitud. |
+| `STATION_RECORDS_MAX_BYTES` | `65536` | Máximo de bytes del cuerpo JSON por solicitud. |
+| `STATION_RECORDS_ATTEMPTS` | `3` | Intentos por lote, entre 1 y 10. |
+| `STATION_RECORDS_RETRY_DELAY` | `1s` | Espera inicial positiva entre reintentos. |
+| `STATION_RECORDS_MAX_RETRY_DELAY` | `30s` | Tope de espera creciente, al menos igual al valor inicial. |
+
+Cada ciclo recorre una página de pendientes por secuencia hasta un límite
+fijado al comenzar el recorrido. Si hay registros nuevos, prioriza además
+una página de los más recientes. Con los valores predeterminados se eligen
+hasta 200 originales distintos por ciclo. Los límites por bytes y las
+respuestas HTTP 413 pueden subdividir cada selección. El cursor avanza aun
+si una medición sigue sin confirmación y vuelve al principio tras el recorrido.
+Al reiniciar, la selección se reconstruye desde SQLite.
+
+Un solo emisor utiliza la base durante cada ciclo o comando de envío.
+El bloqueo del sistema operativo sobre `station.sqlite.delivery.lock`
+se libera al cerrar el canal o terminar el proceso. No borrar el archivo
+mientras esté en uso. Si el servicio encuentra otro emisor, espera al ciclo
+siguiente. Si un comando manual encuentra el bloqueo, informa el conflicto
+y termina sin enviar. La adquisición puede seguir escribiendo en SQLite.
+
+Los logs resumen confirmaciones, rechazos y respuestas pendientes. Un rechazo
+queda disponible para revisión en `delivery_result`. Ante un 413 individual,
+el servicio identifica el original y continúa con los demás. Ante HTTP 401
+o 403 comprobar credencial, identidad y permisos. Se interrumpe ese ciclo y
+se vuelve a leer la credencial en el próximo intento. Los fallos repetidos
+aumentan la espera hasta el tope configurado, respetando el intervalo mínimo.
+La parada interrumpe la espera o el intercambio y conserva lo no confirmado.
+La preparación y los informes de configuración mantienen sus comandos propios.
+
 ## Arranque y diagnóstico
 
 Ejecutar desde la raíz del repositorio, con Docker en ejecución.
-El proyecto auxiliar se puede iniciar de forma independiente.
+Para trabajar sin envío automático se puede iniciar el proyecto auxiliar de forma independiente.
 
 ```sh
 docker compose -f infrastructure/auxiliary/compose.yaml up --build --wait
@@ -302,7 +373,7 @@ docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps \
   aunque haya cambiado la configuración vigente.
 - Cada ejecución toma la última secuencia al comenzar. La simulación puede
   continuar mientras se envían lotes. Las mediciones posteriores quedan para
-  el próximo comando. El envío es manual.
+  el próximo comando o ciclo automático.
 
 La solicitud a `POST /integration/v1/records` admite por defecto 100 registros
 y 65 536 bytes de JSON UTF-8, incluidos los separadores y la envoltura.
@@ -312,8 +383,8 @@ excede el límite por sí solo, el comando se detiene e identifica el registro.
 
 Por defecto se realizan hasta tres intentos con esperas de uno y dos segundos.
 Se pueden ajustar con `--station.records.attempts=3` (1 a 10) y
-`--station.records.retry-delay=1s` (positiva, hasta 30 s). La espera se
-duplica hasta 30 s. Se reintentan los errores de transporte, HTTP 429 y 5xx.
+`--station.records.retry-delay=1s` (positiva). La espera se duplica hasta
+el tope de `--station.records.max-retry-delay=30s`. Se reintentan los errores de transporte, HTTP 429 y 5xx.
 Los errores de autorización detienen el envío. Tras corregir la causa,
 repetir `send-pending`. Las confirmaciones anteriores permanecen en SQLite.
 
@@ -354,8 +425,8 @@ Las operaciones de red quedan fuera de la transacción.
   cada intento se conservan sin alterar la medición original.
 
 Las mediciones seleccionadas en el mismo instante y su avance temporal
-se confirman en una sola transacción. El arranque no crea corridas nuevas
-ni reenvía pendientes.
+se confirman en una sola transacción. El arranque no crea corridas nuevas.
+Con sincronización habilitada se retoma el envío de pendientes.
 
 Para ejecutar las pruebas aisladas con archivos temporales y procesos Java
 independientes, usar `./mvnw -pl station/auxiliary -am verify` desde la raíz.

@@ -26,12 +26,18 @@ final class StationStorage {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private final SqliteDatabase database;
+    private final Path path;
 
     StationStorage(@Value("${station.storage.sqlite-path}") String path,
             @Value("${station.instance-id}") String instance, @Value("${station.producer-id}") String producer)
             throws SQLException {
-        database = new SqliteDatabase(Path.of(path), instance, producer);
+        this.path = Path.of(path);
+        database = new SqliteDatabase(this.path, instance, producer);
         database.recover();
+    }
+
+    Path path() {
+        return path;
     }
 
     void check() throws SQLException {
@@ -199,6 +205,13 @@ final class StationStorage {
                   AND (? IS NULL OR run_id = ?)
                 """ + (replay ? "" : " AND delivery = 'PENDING'") + " ORDER BY sequence LIMIT ?",
                 StationStorage::original, after, through, runId, runId, limit));
+    }
+
+    List<Original> recentPending(long after, long through, int limit) throws SQLException {
+        return database.read(db -> query(db, """
+                SELECT * FROM operational_record WHERE delivery = 'PENDING' AND sequence > ? AND sequence <= ?
+                ORDER BY sequence DESC LIMIT ?
+                """, StationStorage::original, after, through, limit)).reversed();
     }
 
     private static Original original(ResultSet row) throws SQLException {

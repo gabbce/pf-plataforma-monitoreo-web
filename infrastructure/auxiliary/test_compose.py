@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "2026-01-15T12:00:00Z"
+PORT = int(os.environ.get("PFC_TEST_PORT", "8095"))
 CHASSIS = "000123"
 PRODUCER = "station-01"
 DATABASE = "/var/lib/station/station.sqlite"
@@ -51,12 +52,16 @@ def project(stack, folder, name, suffix, subnets):
     else:
         config = {"services": {"auxiliary": {"environment": {
             "STATION_INSTANCE_ID": CHASSIS, "STATION_PRODUCER_ID": PRODUCER,
-            "STATION_PLATFORM_URL": "http://host.docker.internal:8095",
+            "STATION_PLATFORM_URL": f"http://host.docker.internal:{PORT}",
             "STATION_REQUEST_TIMEOUT": "45s"}}}}
     networks = ["default", "ingress", "management-db", "records-db"] if name == "platform" else ["default"]
     config["networks"] = {key: {"ipam": {"config": [{"subnet": str(next(subnets))}]}} for key in networks}
     override.write_text(json.dumps(config))
     command += ["-f", str(override)]
+    if name == "platform" and PORT != 8095:
+        ports = folder / "ports.yaml"
+        ports.write_text(f'services:\n  nginx:\n    ports: !override ["127.0.0.1:{PORT}:80"]\n')
+        command += ["-f", str(ports)]
     run(*command, "config", "--quiet")
     stack.callback(run, *command, "down", "--volumes", "--remove-orphans", "--rmi", "local")
     run(*command, "build", timeout=1200)
@@ -76,7 +81,7 @@ def snapshot(platform):
 def latest(folder, password, originals):
     cookies = str(folder / "cookies")
     curl = ["curl", "-fsS", "--max-time", "20", "--noproxy", "*", "-b", cookies, "-c", cookies]
-    api = "http://localhost:8095/api/v1"
+    api = f"http://localhost:{PORT}/api/v1"
     csrf = json.loads(run(*curl, api + "/auth/csrf"))["token"]
     run(*curl, "-H", "Content-Type: application/json", "-H", "X-CSRF-TOKEN: " + csrf,
         "--data-binary", "@-", api + "/auth/session",
@@ -181,6 +186,15 @@ def main():
         assert "pendingReports=0" in station("prepare-configuration", credential=token)
         version, = query("SELECT applied_version FROM configuration_result WHERE result='APPLIED' AND confirmed=1")[0]
         assert version and postgres("SELECT result FROM management.configuration_result") == "APPLIED"
+        sync = [*auxiliary, "-f", str(ROOT / "infrastructure/auxiliary/compose.sync.yaml")]
+        settings = dict(os.environ, STATION_SECRET_PATH=str(token), STATION_RECORDS_INTERVAL="1s",
+                        STATION_RECORDS_ATTEMPTS="1", STATION_RECORDS_MAX_RETRY_DELAY="4s")
+
+        def start_sync():
+            run(*sync, "up", "-d", "--force-recreate", "--wait", "--no-build", env=settings)
+
+        run(*platform, "stop", "nginx")
+        start_sync()
         first, output = simulate()
         assert "rpmReads=3600 coolantReads=1800 records=120" in output
         assert "state=COMPLETED" in station("simulation-status", "--simulation.id=" + first)
@@ -189,9 +203,10 @@ def main():
         local = query(records)
         assert len(local) == len({row[0] for row in local}) == 120
         print("Restarting offline with 120 pending records", flush=True)
-        run(*platform, "stop", "nginx")
-        run(*auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
+        start_sync()
         assert f"appliedConfigVersion={version} pendingReports=0" in station("configuration-status")
+        # Stop automatic delivery for the independent checks with invalid credentials.
+        run(*auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
         station("send-pending", "--station.records.attempts=1", credential=token, failure=True)
         assert query(records) == local
         assert query("SELECT instance_id,producer_id,last_sequence FROM station_identity") == [(CHASSIS, PRODUCER, 120)]
@@ -201,15 +216,30 @@ def main():
             assert "HTTP 403" in station("send-pending", credential=wrong, failure=True)
         assert not snapshot(platform)
         print("Checking initial delivery, latest measurements and replay", flush=True)
-        assert "confirmed=120" in station("send-pending", credential=token)
+        run(*platform, "stop", "nginx")
+        start_sync()
+        assert "Record synchronization deferred" in run(*sync, "logs", "auxiliary", env=settings)
+        run(*platform, "up", "-d", "--no-deps", "--wait", "--no-build", "nginx")
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            logs = run(*sync, "logs", "auxiliary", env=settings)
+            if sum(map(int, re.findall(r"Summary\[confirmed=(\d+)", logs))) >= 120:
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("Automatic delivery did not recover after reconnection")
+        run(*auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
+        assert "confirmed=0" in station("send-pending", credential=token)
         receipts = ("SELECT record_id,status,storage_class FROM delivery_result ORDER BY attempt")
         accepted = [(row[0], "ACCEPTED", "OPERATIONAL") for row in local]
-        assert query(receipts) == accepted
+        assert sorted(query(receipts)) == sorted(accepted)
+        accepted = query(receipts)
         originals = snapshot(platform)
         compare_scenario(originals, local, version)
         latest(folder, accounts["PFC_DEMO_TECHNICIAN_PASSWORD"], originals)
         assert "confirmed=120" in station("resend-run", "--simulation.id=" + first, credential=token)
-        assert query(receipts) == accepted + [(row[0], "ALREADY_STORED", "OPERATIONAL") for row in local]
+        replayed = [(row[0], "ALREADY_STORED", "OPERATIONAL") for row in local]
+        assert query(receipts) == accepted + replayed
         assert snapshot(platform) == originals
         print("Checking new identities, real time and continuous recovery", flush=True)
         second, output = simulate("--simulation.duration=PT10M")
@@ -248,7 +278,7 @@ def main():
         run(*management, "management", "revoke-station", CHASSIS, PRODUCER)
         assert "HTTP 403" in station("send-pending", credential=token, failure=True)
         assert snapshot(platform) == originals
-        assert query(receipts) == accepted + [(row[0], "ALREADY_STORED", "OPERATIONAL") for row in local]
+        assert query(receipts) == accepted + replayed
     print("Compose acceptance passed")
 
 
