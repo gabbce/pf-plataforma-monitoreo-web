@@ -223,7 +223,51 @@ Una corrida conserva su versión aplicada. Si cambia durante el procesamiento,
 la ejecución falla para evitar mezclar configuraciones. Tras resolver la
 causa de un estado `FAILED`, iniciar una nueva corrida. Los originales
 permanecen disponibles. Controlar el espacio libre del volumen en ejecución
-continua, dado que se conservan los registros y aún no se implementó el envío.
+continua, dado que se conservan los originales incluso después de confirmarlos.
+
+## Envío y reenvío de mediciones
+
+Usar la misma identidad con permiso `RECORDS_WRITE` y el archivo de secreto
+indicado en la preparación de la configuración. Para operar sobre una corrida,
+asignar a `RUN_ID` el valor de `runId` informado por la simulación.
+
+```sh
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps \
+  -v "${STATION_SECRET_PATH:?}:/run/secrets/station_token:ro" auxiliary send-pending
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps \
+  -v "${STATION_SECRET_PATH:?}:/run/secrets/station_token:ro" auxiliary \
+  resend-run --simulation.id="${RUN_ID:?}"
+```
+
+- `send-pending` recorre los pendientes por secuencia. Para limitarlo a una
+  corrida, agregar `--simulation.id="${RUN_ID:?}"`.
+- `resend-run` requiere la corrida y vuelve a transmitir todos sus originales,
+  incluidos los confirmados y rechazados. Conserva el contenido persistido,
+  aunque haya cambiado la configuración vigente.
+- Cada ejecución toma la última secuencia al comenzar. La simulación puede
+  continuar mientras se envían lotes. Las mediciones posteriores quedan para
+  el próximo comando. El envío es manual.
+
+La solicitud a `POST /integration/v1/records` admite por defecto 100 registros
+y 65 536 bytes de JSON UTF-8, incluidos los separadores y la envoltura.
+Ajustar `--station.records.max-records` y `--station.records.max-bytes` a
+los límites de ingesta. Ante HTTP 413 se divide el lote. Si un original
+excede el límite por sí solo, el comando se detiene e identifica el registro.
+
+Por defecto se realizan hasta tres intentos con esperas de uno y dos segundos.
+Se pueden ajustar con `--station.records.attempts=3` (1 a 10) y
+`--station.records.retry-delay=1s` (positiva, hasta 30 s). La espera se
+duplica hasta 30 s. Se reintentan los errores de transporte, HTTP 429 y 5xx.
+Los errores de autorización detienen el envío. Tras corregir la causa,
+repetir `send-pending`. Las confirmaciones anteriores permanecen en SQLite.
+
+En una respuesta parcial se reintentan solo los identificadores sin respuesta
+válida y los marcados `RETRY`. Las respuestas duplicadas para un identificador
+son ambiguas y las ajenas al lote se ignoran. El resumen informa confirmados
+(`confirmed`), rechazados (`rejected`) y sin confirmación definitiva
+(`unanswered`) de esa ejecución. El comando termina con error si quedó alguno
+sin resolver, hubo rechazos o se interrumpió el intercambio. Consultar
+`delivery_result` por `record_id` y `attempt` para ver clase y motivo.
 
 ## Recuperación y persistencia
 
@@ -269,4 +313,13 @@ levantar Compose ni usa sus volúmenes.
 ```sh
 ./mvnw -pl backend/management,infrastructure/api-gateway,station/auxiliary -am package
 python3 infrastructure/auxiliary/test_configuration.py
+```
+
+Para incluir Registros y MongoDB temporales, la prueba con `--records`
+interrumpe la respuesta del segundo lote, recupera los pendientes, reenvía
+la corrida y compara el contenido y la primera recepción ante un conflicto.
+
+```sh
+./mvnw -pl backend/management,backend/records,infrastructure/api-gateway,station/auxiliary -am package
+python3 infrastructure/auxiliary/test_configuration.py --records
 ```

@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.AbstractList;
 import java.util.List;
@@ -111,6 +112,18 @@ class SimulationTests {
         assertThat(storage.identity().lastSequence()).isEqualTo(minutes * 2);
         assertThat(clock.now()).isEqualTo(BASE);
         assertThat(open(file).simulations().get(id)).isEqualTo(run);
+        if (minutes == 4320) {
+            var sizes = new java.util.ArrayList<Integer>();
+            var sender = new RecordSender(open(file), body -> {
+                assertThat(body.length).isLessThanOrEqualTo(65536);
+                var response = RecordSenderTests.accepted(body);
+                sizes.add(response.results().size());
+                return response;
+            }, new RecordSender.Settings(100, 65536, 1, Duration.ofSeconds(1)));
+            assertThat(sender.send(id, false).confirmed()).isEqualTo(8640);
+            assertThat(sizes).hasSize(87).allMatch(size -> size <= 100);
+            assertThat(storage.pending(1)).isEmpty();
+        }
     }
 
     @Test

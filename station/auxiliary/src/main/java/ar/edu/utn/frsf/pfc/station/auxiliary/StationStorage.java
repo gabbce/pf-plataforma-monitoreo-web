@@ -187,6 +187,20 @@ final class StationStorage {
                 """, StationStorage::original, limit));
     }
 
+    void requireRun(String runId) throws SQLException {
+        if (database.read(db -> number(db, "SELECT count(*) FROM scenario_run WHERE run_id = ?", runId)) == 0) {
+            throw new IllegalArgumentException("Unknown simulation run");
+        }
+    }
+
+    List<Original> page(String runId, boolean replay, long after, long through, int limit) throws SQLException {
+        return database.read(db -> query(db, """
+                SELECT * FROM operational_record WHERE sequence > ? AND sequence <= ?
+                  AND (? IS NULL OR run_id = ?)
+                """ + (replay ? "" : " AND delivery = 'PENDING'") + " ORDER BY sequence LIMIT ?",
+                StationStorage::original, after, through, runId, runId, limit));
+    }
+
     private static Original original(ResultSet row) throws SQLException {
         var value = row.getString("value");
         var sample = new Sample(row.getString("record_id"), Instant.parse(row.getString("occurred_at")),
@@ -200,17 +214,23 @@ final class StationStorage {
     }
 
     void recordDelivery(Delivery delivery) throws SQLException {
+        recordDeliveries(List.of(delivery));
+    }
+
+    void recordDeliveries(List<Delivery> deliveries) throws SQLException {
         database.write(db -> {
-            update(db, "INSERT INTO delivery_result (record_id, status, storage_class, reason) VALUES (?, ?, ?, ?)",
-                    delivery.recordId(), delivery.status(), delivery.storageClass(), delivery.reason());
-            var state = switch (delivery.status()) {
-                case "ACCEPTED", "ALREADY_STORED" -> "CONFIRMED";
-                case "REJECTED" -> "REJECTED";
-                default -> null;
-            };
-            if (state != null) {
-                update(db, "UPDATE operational_record SET delivery = ? WHERE record_id = ? AND delivery <> 'CONFIRMED'",
-                        state, delivery.recordId());
+            for (var delivery : deliveries) {
+                update(db, "INSERT INTO delivery_result (record_id, status, storage_class, reason) VALUES (?, ?, ?, ?)",
+                        delivery.recordId(), delivery.status(), delivery.storageClass(), delivery.reason());
+                var state = switch (delivery.status()) {
+                    case "ACCEPTED", "ALREADY_STORED" -> "CONFIRMED";
+                    case "REJECTED" -> "REJECTED";
+                    default -> null;
+                };
+                if (state != null) {
+                    update(db, "UPDATE operational_record SET delivery = ? WHERE record_id = ? AND delivery <> 'CONFIRMED'",
+                            state, delivery.recordId());
+                }
             }
             return null;
         });

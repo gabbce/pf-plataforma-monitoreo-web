@@ -11,6 +11,22 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 public class StationAuxiliaryApplication {
 
 	public static void main(String[] args) throws Exception {
+		if (args.length > 0 && (args[0].equals("send-pending") || args[0].equals("resend-run"))) {
+			try (var context = new SpringApplicationBuilder(StationAuxiliaryApplication.class)
+					.web(WebApplicationType.NONE).run(args);
+					var platform = PlatformClient.from(context.getEnvironment())) {
+				var env = context.getEnvironment();
+				var sender = new RecordSender(context.getBean(StationStorage.class),
+						new RecordsClient(platform)::post, RecordSender.Settings.from(env));
+				var result = sender.send(env.getProperty("simulation.id"), args[0].equals("resend-run"));
+				System.out.printf("confirmed=%d rejected=%d unanswered=%d%n",
+						result.confirmed(), result.rejected(), result.unanswered());
+				if (result.rejected() + result.unanswered() > 0) {
+					throw new IllegalStateException("Incomplete record delivery");
+				}
+			}
+			return;
+		}
 		if (SimulationCommands.matches(args)) {
 			SimulationCommands.execute(args);
 			return;
