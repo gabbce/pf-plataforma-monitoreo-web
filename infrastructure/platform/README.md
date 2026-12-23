@@ -205,13 +205,16 @@ cifrada. GnuPG solicita la frase de paso.
 ```
 
 Pasa el secreto por la entrada estándar del proceso de provisión.
+Para el recorrido completo del auxiliar, incluir los tres permisos desde
+la primera alta. Si solo se necesita la ingesta, usar únicamente
+`RECORDS_WRITE`. Una segunda alta no amplía los permisos.
 
 ```bash
 (
   set -euo pipefail
   gpg --decrypt /ruta/protegida/station-01-token.gpg |
     docker compose -f infrastructure/platform/compose.yaml run --no-deps --rm -T \
-      management provision-station 000123 station-01 RECORDS_WRITE
+      management provision-station 000123 station-01 RECORDS_WRITE CONFIGURATION_READ CONFIGURATION_RESULTS_WRITE
 )
 ```
 

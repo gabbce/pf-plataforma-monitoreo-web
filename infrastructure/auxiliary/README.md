@@ -14,6 +14,62 @@ SQLite JDBC 3.54.1.0. La ruta se define mediante la propiedad
 `station.storage.sqlite-path`. El arranque normal requiere una base provisionada.
 La comprobación de salud consulta el archivo sin crearlo.
 
+## Aceptación integrada de P1-05
+
+Desde la raíz, con Python 3.10 o posterior, curl y Docker Desktop con Compose
+en Linux/WSL, dejar libre `127.0.0.1:8095` y ejecutar:
+
+```sh
+python3 infrastructure/auxiliary/test_compose.py
+```
+
+Reservar una red IPv4 privada /24 libre para las cinco subredes temporales
+/27. El valor predeterminado es `10.251.111.0/24`. Si ya está en uso, definir
+`PFC_TEST_SUBNET` con otro rango libre antes de ejecutar la prueba.
+
+El verificador construye las imágenes, crea dos proyectos con sufijo aleatorio
+y genera secretos temporales. No requiere preparar las bases de desarrollo.
+Usa la entrada HTTP local de NGINX desde `host.docker.internal`. En la demo
+configurar `STATION_PLATFORM_URL` con el origen HTTPS de la plataforma y un
+certificado de confianza. La prueba local no verifica el despliegue remoto.
+
+El corte de enlace detiene solo el NGINX de prueba antes del primer envío.
+El verificador recrea el servicio auxiliar con el mismo volumen, comprueba
+los 120 pendientes y restablece la entrada. Desde el host inspecciona una
+copia de SQLite y consulta las bases de prueba mediante sus contenedores.
+El auxiliar se comunica únicamente por la API. El verificador compara cada
+original con el [escenario](../../station/auxiliary/src/main/resources/engine-scenario.json),
+consulta las dos últimas lecturas con una sesión de Servicio Técnico y
+comprueba la primera recepción antes y después del reenvío.
+
+Los casos de diez minutos, ritmo real y ejecución continua se generan aparte.
+Se interrumpe la ejecución continua para recuperar su avance y se verifica
+que una parada explícita impida otra reanudación. El rechazo de configuración
+y la revocación se realizan al final en las bases de prueba. El proceso termina
+con código distinto de cero ante un fallo. Al salir desmonta los dos proyectos
+temporales y elimina sus volúmenes e imágenes locales.
+
+### Recorrido manual
+
+1. [Preparar la plataforma](../platform/README.md), cargar el catálogo y las
+   cuentas de demostración. Aprovisionar desde el inicio los tres permisos
+   indicados en [Configuración inicial de Station](../platform/README.md#configuración-inicial-de-station).
+   Si la identidad existente tiene permisos parciales, usar otro productor
+   con su propio secreto y volumen nuevo. El alta repetida no amplía permisos.
+2. Seguir la provisión local y la preparación de configuración de esta guía.
+   Consultar `configuration-status` y comprobar una versión aplicada con
+   `pendingReports=0`.
+3. Ejecutar la simulación de una hora y conservar el identificador en
+   `RUN_ID`. Consultar `simulation-status --simulation.id="${RUN_ID:?}"`.
+   Conservar el volumen al [recrear el servicio](#parada-y-recreación).
+4. Con enlace disponible, ejecutar `send-pending --simulation.id="${RUN_ID:?}"`
+   y consultar la ficha de `000123` como Servicio Técnico. Comprobar las
+   últimas lecturas de RPM y temperatura del minuto 59.
+5. Ejecutar `resend-run --simulation.id="${RUN_ID:?}"` y comprobar que la
+   ficha conserva las mismas lecturas. El contador `confirmed` agrupa altas y
+   reenvíos. El verificador distingue los resultados por identificador en
+   SQLite y comprueba que siguen existiendo exactamente 120 originales.
+
 ## Provisión local
 
 Usar un volumen por Instancia. El ejemplo conserva los ceros del chasis.
