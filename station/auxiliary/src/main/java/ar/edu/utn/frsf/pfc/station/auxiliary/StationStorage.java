@@ -2,6 +2,7 @@ package ar.edu.utn.frsf.pfc.station.auxiliary;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -140,30 +141,36 @@ final class StationStorage {
     record Original(String runId, long position, long sequence, Sample sample, String delivery) {
     }
 
+    SimulationStore simulations() {
+        return new SimulationStore(database);
+    }
+
     long append(String runId, long position, Sample sample) throws SQLException {
-        return database.write(db -> {
-            if (update(db, """
-                    UPDATE scenario_run SET next_position = next_position + 1
-                    WHERE run_id = ? AND next_position = ?
-                    """, runId, position) != 1) {
-                throw new SQLException("Unknown run or stale position");
-            }
-            update(db, "UPDATE station_identity SET last_sequence = last_sequence + 1");
-            long sequence = number(db, "SELECT last_sequence FROM station_identity");
-            int inserted = update(db, """
-                    INSERT INTO operational_record (sequence, record_id, run_id, position, occurred_at,
-                        applied_version, definition_id, subsystem_id, value, unit, quality)
-                    SELECT ?, ?, ?, ?, ?, applied_version, ?, ?, ?, ?, ?
-                    FROM configuration_state WHERE applied_version = ?
-                    """, sequence, required(sample.recordId()), runId, position, sample.occurredAt().toString(),
-                    required(sample.definitionId()), sample.subsystemId(),
-                    sample.value() == null ? null : sample.value().toString(), required(sample.unit()),
-                    sample.quality(), sample.appliedVersion());
-            if (inserted != 1) {
-                throw new SQLException("Configuration missing or changed during generation");
-            }
-            return sequence;
-        });
+        return database.write(db -> append(db, runId, position, sample));
+    }
+
+    static long append(Connection db, String runId, long position, Sample sample) throws SQLException {
+        if (update(db, """
+                UPDATE scenario_run SET next_position = next_position + 1
+                WHERE run_id = ? AND next_position = ?
+                """, runId, position) != 1) {
+            throw new SQLException("Unknown run or stale position");
+        }
+        update(db, "UPDATE station_identity SET last_sequence = last_sequence + 1");
+        long sequence = number(db, "SELECT last_sequence FROM station_identity");
+        int inserted = update(db, """
+                INSERT INTO operational_record (sequence, record_id, run_id, position, occurred_at,
+                    applied_version, definition_id, subsystem_id, value, unit, quality)
+                SELECT ?, ?, ?, ?, ?, applied_version, ?, ?, ?, ?, ?
+                FROM configuration_state WHERE applied_version = ?
+                """, sequence, required(sample.recordId()), runId, position, sample.occurredAt().toString(),
+                required(sample.definitionId()), sample.subsystemId(),
+                sample.value() == null ? null : sample.value().toString(), required(sample.unit()),
+                sample.quality(), sample.appliedVersion());
+        if (inserted != 1) {
+            throw new SQLException("Configuration missing or changed during generation");
+        }
+        return sequence;
     }
 
     List<Original> records(String runId) throws SQLException {

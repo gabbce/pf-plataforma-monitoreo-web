@@ -140,12 +140,100 @@ el volumen SQLite del proyecto. Conservar el volumen mantiene el archivo
 `station.sqlite` en el mismo almacenamiento. El respaldo independiente
 requiere una copia separada y un procedimiento de restauración.
 
+## Simulación de mediciones
+
+Preparar la identidad y aplicar la configuración antes de generar. El generador
+trabaja con la configuración guardada y sin credenciales ni conexión a la
+plataforma. La corrida principal de la Instancia `000123` usa una base UTC
+dentro de la vigencia del catálogo. Elegir otra base vigente si corresponde.
+
+```sh
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps auxiliary \
+  simulate --simulation.base=2026-01-15T12:00:00Z
+```
+
+El comando imprime el identificador de corrida y, al finalizar, el estado y
+los contadores de lecturas y registros. La base se expresa en UTC con sufijo
+`Z`. Si se omite, se usa la hora de inicio. La duración finita predeterminada
+es `PT1H`. Se aceptan duraciones ISO 8601 positivas en segundos enteros.
+
+| Opción | Comportamiento |
+| --- | --- |
+| `--simulation.mode=accelerated` | Reloj acelerado predeterminado, sin esperas reales. |
+| `--simulation.mode=realtime` | Un segundo simulado por segundo real durante la duración indicada. |
+| `--simulation.mode=continuous` | Ritmo real hasta la parada explícita, sin argumento de duración. |
+| `--simulation.duration=PT10M` | Regresión rápida de diez minutos. También se admiten `PT8H`, `PT24H` o `P3D`. |
+| `--simulation.scenario=/ruta/escenario.json` | Archivo alternativo accesible en el contenedor. Su contenido se guarda al iniciar. |
+
+La hora principal incluye el instante inicial y excluye el final. Con la
+configuración de demostración se leen 3.600 RPM y 1.800 temperaturas y se
+guardan 60 pares DATA, desde el minuto 0 hasta el 59. La regresión produce
+20 DATA. Si una lectura no coincide con el límite de registro se selecciona
+la primera lectura que lo alcanza o supera, con su propia hora de ocurrencia.
+
+### Señales y calidad
+
+El [escenario incluido](../../station/auxiliary/src/main/resources/engine-scenario.json)
+repite una hora de señales provisionales. Sus etapas representan arranque,
+estabilización, trabajo, reducción de régimen y enfriamiento. Son entradas
+de prueba sin diagnóstico de estado de máquina ni validación física.
+Cada etapa tiene un nombre, duración entera positiva en segundos y dos
+señales. Cada par numérico define una rampa lineal desde el valor inicial
+hasta el límite final excluido. Se redondean RPM a unidades y temperatura a
+centésimas de °C. Las marcas `MISSING` e `INVALID` conservan valor nulo.
+El siguiente ejemplo alterna falta de señal y recuperación.
+
+```json
+{
+  "stages": [
+    {"name":"fault","seconds":60,"rpm":"MISSING","coolant":"INVALID"},
+    {"name":"recovery","seconds":120,"rpm":[0,1200],"coolant":[30,45]}
+  ]
+}
+```
+
+### Ejecución continua y reinicio
+
+Ejecutar en primer plano. Desde otra terminal se puede consultar o detener
+la corrida activa con el mismo proyecto Compose y volumen.
+
+```sh
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps auxiliary \
+  simulate --simulation.mode=continuous
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps auxiliary simulation-status
+docker compose -f infrastructure/auxiliary/compose.yaml run --rm --no-deps auxiliary stop-simulation
+```
+
+Solo se permite una corrida `RUNNING` por base. `stop-simulation` deja
+la corrida en `STOPPED`. Una ejecución finita terminada queda en `COMPLETED`.
+Para consultar una corrida concreta agregar `--simulation.id=<id>` al
+comando de estado. Cada nueva corrida recibe su propio identificador y
+nuevos identificadores de registro, con continuidad de secuencia.
+
+Si se interrumpe el proceso, el arranque del servicio recupera una corrida
+continua aún activa. Para retomar manualmente una corrida interrumpida,
+usar `resume-simulation` en lugar de `simulate`. No ejecutar dos procesos
+de recuperación para la misma corrida. En modo acelerado se reconstruye el
+avance desde el último punto confirmado. A ritmo real se omiten los instantes
+sin observación y se mantiene la fase de las cadencias. El reloj del equipo
+debe estar sincronizado. Una parada voluntaria requiere `stop-simulation`,
+ya que interrumpir el proceso deja abierta la posibilidad de recuperación.
+
+Una corrida conserva su versión aplicada. Si cambia durante el procesamiento,
+la ejecución falla para evitar mezclar configuraciones. Tras resolver la
+causa de un estado `FAILED`, iniciar una nueva corrida. Los originales
+permanecen disponibles. Controlar el espacio libre del volumen en ejecución
+continua, dado que se conservan los registros y aún no se implementó el envío.
+
 ## Recuperación y persistencia
 
 Al arrancar, el auxiliar exige el archivo existente, valida la versión del
-esquema (`user_version = 1`), la identidad, las claves foráneas y la
+esquema (`user_version = 2`), la identidad, las claves foráneas y la
 coherencia entre registros, secuencia y posiciones. Un error detiene el
-arranque sin borrar ni reemplazar los datos. La salud local es independiente
+arranque sin borrar ni reemplazar los datos. La migración desde la versión 1
+agrega el progreso de simulación en una transacción. Las corridas anteriores
+conservan sus originales sin inferir qué ejecución estaba activa.
+La salud local es independiente
 de la conectividad con la plataforma.
 
 El almacenamiento local usa SQLite JDBC con claves foráneas habilitadas,
@@ -165,9 +253,9 @@ Las operaciones de red quedan fuera de la transacción.
   pendiente y `REJECTED` queda separado para revisión. Los resultados de
   cada intento se conservan sin alterar la medición original.
 
-Reabrir el almacenamiento recupera el punto confirmado. El arranque por sí
-solo todavía no genera muestras ni reenvía pendientes. El auxiliar no
-reconstruye lecturas del período en que estuvo detenido.
+Las mediciones seleccionadas en el mismo instante y su avance temporal
+se confirman en una sola transacción. El arranque no crea corridas nuevas
+ni reenvía pendientes.
 
 Para ejecutar las pruebas aisladas con archivos temporales y procesos Java
 independientes, usar `./mvnw -pl station/auxiliary -am verify` desde la raíz.

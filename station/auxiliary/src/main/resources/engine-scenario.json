@@ -1,0 +1,9 @@
+{
+  "stages": [
+    {"name":"startup",  "seconds":300,  "rpm":[0,1000],    "coolant":[20,35]},
+    {"name":"warmup",   "seconds":600,  "rpm":[1000,1500], "coolant":[35,65]},
+    {"name":"work",     "seconds":1500, "rpm":[1500,2000], "coolant":[65,85]},
+    {"name":"slowdown", "seconds":600,  "rpm":[2000,800],  "coolant":[85,80]},
+    {"name":"cooldown", "seconds":600,  "rpm":[0,0],       "coolant":[80,20]}
+  ]
+}

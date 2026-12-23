@@ -11,6 +11,10 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 public class StationAuxiliaryApplication {
 
 	public static void main(String[] args) throws Exception {
+		if (SimulationCommands.matches(args)) {
+			SimulationCommands.execute(args);
+			return;
+		}
 		if (args.length > 0 && args[0].equals("provision-storage")) {
 			if (args.length != 4) {
 				throw new IllegalArgumentException("Usage: provision-storage <path> <instance> <producer>");

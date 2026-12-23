@@ -53,14 +53,14 @@ final class SqliteDatabase {
                 update(db, "INSERT INTO station_identity (id, instance_id, producer_id) VALUES (1, ?, ?)",
                         instance, producer);
             }
-            validate(db);
+            upgradeAndValidate(db);
             return null;
         });
     }
 
     void recover() throws SQLException {
         write(db -> {
-            validate(db);
+            upgradeAndValidate(db);
             return null;
         });
     }
@@ -70,6 +70,36 @@ final class SqliteDatabase {
             throw new SQLException("Storage is not writable");
         }
         read(db -> null);
+    }
+
+    private void upgradeAndValidate(Connection db) throws SQLException {
+        validate(db);
+        if (number(db, "PRAGMA user_version") == 1) {
+            // Old runs have no timing or lifecycle metadata. Leave their originals untouched.
+            try (var sql = db.createStatement()) {
+                sql.execute("""
+                        CREATE TABLE simulation (
+                            run_id TEXT PRIMARY KEY REFERENCES scenario_run,
+                            mode TEXT NOT NULL CHECK (mode IN ('ACCELERATED','REALTIME','CONTINUOUS')),
+                            duration_seconds INTEGER CHECK (duration_seconds > 0),
+                            started_at TEXT NOT NULL,
+                            state TEXT NOT NULL CHECK (state IN ('RUNNING','STOPPED','COMPLETED','FAILED')),
+                            next_second INTEGER NOT NULL DEFAULT 0 CHECK (next_second >= 0),
+                            rpm_reads INTEGER NOT NULL DEFAULT 0 CHECK (rpm_reads >= 0),
+                            coolant_reads INTEGER NOT NULL DEFAULT 0 CHECK (coolant_reads >= 0),
+                            version TEXT NOT NULL REFERENCES configuration_version,
+                            CHECK ((mode = 'CONTINUOUS') = (duration_seconds IS NULL)),
+                            CHECK (next_second <= duration_seconds OR duration_seconds IS NULL)
+                        ) STRICT
+                        """);
+                sql.execute("CREATE UNIQUE INDEX one_active_simulation ON simulation(state) WHERE state = 'RUNNING'");
+                sql.execute("PRAGMA user_version = 2");
+            }
+            validate(db);
+        }
+        if (number(db, "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'simulation'") != 1) {
+            throw new SQLException("Missing simulation schema");
+        }
     }
 
     private void validate(Connection db) throws SQLException {
@@ -108,7 +138,8 @@ final class SqliteDatabase {
     }
 
     private void checkIdentity(Connection db) throws SQLException {
-        if (number(db, "PRAGMA user_version") != 1 || number(db, """
+        long version = number(db, "PRAGMA user_version");
+        if ((version != 1 && version != 2) || number(db, """
                 SELECT count(*) FROM station_identity
                 WHERE id = 1 AND instance_id = ? AND producer_id = ?
                   AND last_sequence = (SELECT coalesce(max(sequence), 0) FROM operational_record)

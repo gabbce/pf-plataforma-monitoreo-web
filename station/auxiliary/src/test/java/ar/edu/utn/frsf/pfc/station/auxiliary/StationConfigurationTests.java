@@ -34,7 +34,7 @@ class StationConfigurationTests {
 
     private static final String TOKEN = "b".repeat(64);
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-02-01T00:00:00.123456789Z"), ZoneOffset.UTC);
-    private static final String OFFER = """
+    static final String OFFER = """
             {"instanceId":"000123","configVersion":"v1","validFrom":"2026-01-01T00:00:00Z","validUntil":null,
              "parameters":{
                "engine.rpm.readInterval":{"value":1,"type":"INTEGER","minimum":1,"unit":"s"},
