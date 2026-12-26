@@ -7,6 +7,10 @@ y los [criterios aprobados de las interfaces](diseno/interfaces-p1.md).
 El [README del frontend](../frontend/README.md#requisitos) indica las
 versiones de Node.js y npm.
 
+Los escenarios de períodos fijos corresponden a la base visual inicial.
+El [contrato de sesiones de trabajo](contratos/sesiones/README.md) describe
+el objetivo de P1-06, pendiente de adaptación visual e integración.
+
 ## Instalar y ejecutar
 
 Instala y comprueba la base desde la raíz del repositorio. Los comandos de

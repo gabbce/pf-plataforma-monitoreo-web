@@ -1,0 +1,9 @@
+{
+  "summary": "Sesión inexistente o de otra máquina",
+  "value": {
+    "type": "about:blank",
+    "title": "Sesión de trabajo no encontrada",
+    "status": 404,
+    "code": "WORK_SESSION_NOT_FOUND"
+  }
+}

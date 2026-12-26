@@ -1,0 +1,118 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 140
+!pragma layout smetana
+top to bottom direction
+title Registros operativos · Originales, consultas y publicación
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 14
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #F1F6FC
+skinparam classBorderColor #55718D
+skinparam ArrowColor #64748B
+skinparam nodesep 32
+skinparam ranksep 42
+hide empty methods
+hide circle
+
+class RegistroOperativo <<original inmutable>> {
+  instanceId : ID
+  recordId : ID
+  schemaVersion : Integer
+  producerId : ID
+  sequence : Integer
+  workSessionId : UUID [ciclo v2]
+  sessionSequence : Integer [ciclo v2]
+  kind : Familia
+  definitionId : ID
+  subsystemId : ID [opcional]
+  occurredAt : UTC [si válido]
+  timeValidity : VALID | INVALID
+  receivedAt : UTC
+  appliedConfigVersion : ID [cuando aplica]
+  storageClass : OPERATIONAL | REVIEW
+}
+abstract class ContenidoRegistro <<objeto de valor>>
+class ContenidoDato {
+  value : Valor [según calidad]
+  unit : String
+  quality : Calidad
+}
+class ContenidoEstado {
+  state : String [según calidad]
+  quality : Calidad
+}
+class ContenidoEvento {
+  hecho : String
+  contexto : Objeto
+}
+class ContenidoTransicionAlerta {
+  category : MACHINE | STATION
+  componentId : String
+  severity : String
+  activationId : ID
+  transition : STARTED | ENDED
+  evidence : Objeto [opcional]
+}
+class UltimoRegistroPorDefinicion <<proyección técnica>> #FFF3DE {
+  instanceId : ID
+  definitionId : ID
+  recordId : ID
+  occurredAt : UTC
+}
+class PublicacionPendiente <<trabajo recuperable>> #FFF3DE {
+  publicacionId : ID
+  estado : PENDIENTE | PUBLICADA
+  intentos : Integer
+}
+class ServicioIngesta <<aplicación>> #EAF4EA {
+  aceptarRegistros(records)
+  reconocerRetransmision(instanceId, recordId)
+  confirmarPorRegistro()
+}
+class ServicioConsultas <<aplicación>> #EAF4EA {
+  consultarUltimoEstado(instanceId)
+  consultarHistorico(filtros)
+  obtenerTendencia(filtros)
+  consultarSesiones(instanceId, filtros, asOf)
+  consultarSesion(instanceId, workSessionId, asOf)
+  exportarCSV(filtros)
+}
+class SesionTrabajo <<vista al corte>> #EAF4EA {
+  instanceId / producerId / workSessionId
+  sessionSequence
+  startedAt / endedAt
+  status / durationSeconds
+}
+class EvidenciaActividad <<interna>> {
+  activitySequence
+  sentAt / receivedAt / visibleAt
+}
+SesionTrabajo "0..1" -- "0..*" RegistroOperativo : ciclo
+SesionTrabajo "1" -- "0..*" EvidenciaActividad
+ServicioConsultas ..> SesionTrabajo
+RegistroOperativo "1" *-- "1" ContenidoRegistro : payload
+ContenidoRegistro <|-- ContenidoDato
+ContenidoRegistro <|-- ContenidoEstado
+ContenidoRegistro <|-- ContenidoEvento
+ContenidoRegistro <|-- ContenidoTransicionAlerta
+RegistroOperativo "1" -- "0..1" UltimoRegistroPorDefinicion : referencia al último
+RegistroOperativo "1" -- "0..1" PublicacionPendiente : ALERT_TRANSITION
+ServicioIngesta ..> RegistroOperativo : valida y conserva
+ServicioIngesta ..> PublicacionPendiente : deja trabajo recuperable
+ServicioConsultas ..> RegistroOperativo
+ServicioConsultas ..> UltimoRegistroPorDefinicion
+
+legend bottom
+  Registros operativos · MongoDB propio.
+  Único por (instanceId, recordId); mismo ID con otro contenido: conflicto.
+  Un contenido por kind. Calidad: VALID, MISSING, INVALID, NOT_EVALUABLE.
+  ACK tras persistencia y recuperación aseguradas; proyecciones y correo posteriores.
+  Una proyección por Instancia y definición; datos tardíos no hacen retroceder la vista.
+  Calidad, frescura y contacto se interpretan por separado.
+  Referencias a Gestión: instanceId, definitionId, subsystemId y appliedConfigVersion.
+  PublicacionPendiente: outbox lógico; técnica física a definir al implementar.
+endlegend
+@enduml

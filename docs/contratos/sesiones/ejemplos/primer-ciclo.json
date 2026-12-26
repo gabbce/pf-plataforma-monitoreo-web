@@ -1,0 +1,38 @@
+{
+  "records": [
+    {
+      "schemaVersion": 2,
+      "recordId": "00000000-0000-4000-8000-000000000200",
+      "instanceId": "000123",
+      "producerId": "station-01",
+      "workSessionId": "00000000-0000-4000-8000-000000000101",
+      "sessionSequence": 1,
+      "sequence": 1,
+      "kind": "EVENT",
+      "definitionId": "station.session.started",
+      "occurredAt": "2026-01-15T12:00:00Z",
+      "timeValidity": "VALID",
+      "payload": {}
+    },
+    {
+      "schemaVersion": 2,
+      "recordId": "00000000-0000-4000-8000-000000000201",
+      "instanceId": "000123",
+      "producerId": "station-01",
+      "workSessionId": "00000000-0000-4000-8000-000000000101",
+      "sessionSequence": 1,
+      "sequence": 2,
+      "kind": "DATA",
+      "definitionId": "engine.rpm",
+      "subsystemId": "engine",
+      "occurredAt": "2026-01-15T12:03:00Z",
+      "timeValidity": "VALID",
+      "appliedConfigVersion": "cfg-a",
+      "payload": {
+        "value": 0,
+        "unit": "rpm",
+        "quality": "VALID"
+      }
+    }
+  ]
+}

@@ -118,6 +118,93 @@ function verifyLateRecord(examples) {
   assert.deepEqual(examples['latest-after-late-record'].value.items[0].measurement, recent);
 }
 
+function verifyWorkSessions(examples, paths) {
+  const station = name => readJson(join(root, 'docs/contratos/sesiones/ejemplos', name + '.json'));
+  const web = name => examples['work-session-' + name].value;
+  const base = '/machines/{chassis}/work-sessions';
+  for (const suffix of ['', '/latest', '/{workSessionId}', '/{workSessionId}/measurements/latest',
+    '/{workSessionId}/measurements/history']) {
+    const { get } = paths[base + suffix];
+    assert.ok(get.parameters.some(parameter => parameter.$ref === '#/components/parameters/AsOf'));
+    for (const code of [200, 400, 401, 403, 500]) assert.ok(get.responses[code]);
+    if (suffix.includes('{workSessionId}')) assert.ok(get.responses[404]);
+  }
+
+  const [start, data] = station('primer-ciclo').records;
+  const [next] = station('nuevo-encendido').records;
+  const [end] = station('cierre-tardio').records;
+  const activity = station('actividad');
+  const records = [start, data, end, next];
+  assert.equal(new Set(records.map(record => record.recordId)).size, 4);
+  assert.deepEqual(records.map(record => record.sequence), [1, 2, 3, 4]);
+  assert.deepEqual(records.map(record => record.kind), ['EVENT', 'DATA', 'EVENT', 'EVENT']);
+  assert.deepEqual(records.map(record => record.definitionId),
+    ['station.session.started', 'engine.rpm', 'station.session.ended', 'station.session.started']);
+  for (const record of records) {
+    assert.equal(record.schemaVersion, 2);
+    assert.equal(record.timeValidity, 'VALID');
+    assert.ok(Number.isFinite(Date.parse(record.occurredAt)) && record.occurredAt.endsWith('Z'));
+    if (record.kind === 'EVENT') assert.deepEqual(record.payload, {});
+    assert.equal(record.instanceId, examples['machine-detail'].value.chassis);
+    assert.equal(record.producerId, activity.producerId);
+    assert.equal(record.sessionSequence, record === next ? 2 : 1);
+    assert.equal(record.workSessionId, record === next ? activity.workSessionId : start.workSessionId);
+  }
+  assert.notEqual(start.workSessionId, next.workSessionId);
+  assert.equal(activity.instanceId, next.instanceId);
+  assert.equal(activity.sessionSequence, next.sessionSequence);
+  assert.ok(Number.isInteger(activity.activitySequence) && activity.activitySequence > 0);
+  assert.deepEqual(station('respuesta-reenvio').results,
+    [{ recordId: end.recordId, status: 'ALREADY_STORED', storageClass: 'OPERATIONAL' }]);
+
+  const list = web('list');
+  for (const name of ['latest', 'detail', 'readings', 'history', 'empty']) {
+    assert.equal(web(name).asOf, list.asOf);
+  }
+  const current = web('latest').session;
+  const previous = web('detail').session;
+  assert.deepEqual(list.items, [current, previous]);
+  assert.equal(list.total, 2);
+  assert.equal(web('none').session, null);
+  assert.deepEqual(current, { workSessionId: next.workSessionId, status: 'IN_PROGRESS',
+    startedAt: next.occurredAt, endedAt: null, durationSeconds: null });
+  assert.deepEqual(web('empty').items, []);
+  assert.equal(web('empty').total, 0);
+  const received = Date.parse('2026-01-15T12:10:00Z');
+  assert.ok(Date.parse(activity.sentAt) <= received && received <= Date.parse(list.asOf));
+  assert.equal(Date.parse(web('unconfirmed').asOf) - received, 60 * 60_000);
+  assert.deepEqual(web('unconfirmed').session, { ...current, status: 'END_UNCONFIRMED' });
+
+  const history = web('history');
+  const [sample] = history.items;
+  assert.equal(history.total, 1);
+  assert.equal(history.items.length, 1);
+  assert.deepEqual(web('readings').items.map(item => item.measurement), history.items);
+  for (const key of ['recordId', 'definitionId', 'occurredAt']) assert.equal(sample[key], data[key]);
+  assert.deepEqual(data.payload, { value: sample.value, unit: sample.unit, quality: sample.quality });
+  assert.equal(sample.value, 0);
+  assert.equal(sample.context.appliedConfigVersion, data.appliedConfigVersion);
+  assert.ok(Date.parse(sample.receivedAt) <= Date.parse(list.asOf));
+  const closedAt = instant => ({
+    workSessionId: start.workSessionId, status: 'FINISHED', startedAt: start.occurredAt,
+    endedAt: instant, durationSeconds: (Date.parse(instant) - Date.parse(start.occurredAt)) / 1000,
+  });
+  assert.deepEqual(previous, closedAt(sample.occurredAt), 'La muestra del cierre integra la sesión');
+  assert.ok(Date.parse(sample.occurredAt) < Date.parse(end.occurredAt));
+  assert.ok(Date.parse(end.occurredAt) < Date.parse(next.occurredAt));
+  assert.ok(Date.parse(list.asOf) < Date.parse(web('corrected').asOf));
+  assert.deepEqual(web('corrected').session, closedAt(end.occurredAt));
+  const onlyStart = web('unknown-duration').session;
+  assert.equal(onlyStart.status, 'FINISHED');
+  assert.ok(onlyStart.startedAt);
+  assert.equal(onlyStart.endedAt, onlyStart.startedAt);
+  assert.equal(onlyStart.durationSeconds, null);
+  assert.equal(web('partial').session.status, 'FINISHED');
+  assert.ok(web('partial').session.endedAt);
+  assert.equal(web('partial').session.startedAt, null);
+  assert.equal(web('partial').session.durationSeconds, null);
+}
+
 runRedocly('lint');
 
 const output = mkdtempSync(join(tmpdir(), 'pfc-web-contract-'));
@@ -135,6 +222,7 @@ try {
   verifyAccess(examples);
   verifyMeasurements(examples, bundle.components.parameters);
   verifyLateRecord(examples);
+  verifyWorkSessions(examples, bundle.paths);
   console.log(`${Object.keys(examples).length} ejemplos verificados. Las comprobaciones entre ejemplos son coherentes.`);
 } finally {
   rmSync(bundlePath, { force: true });

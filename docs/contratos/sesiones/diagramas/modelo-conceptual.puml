@@ -1,0 +1,85 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 140
+title Modelo conceptual de información - Embolsadora
+
+hide methods
+hide circle
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam defaultFontName Arial
+skinparam defaultFontSize 14
+
+package "Máquina y parámetros de monitoreo" {
+  class "Tipo de\nmáquina" as TipoMaquina
+  class "Instancia de\nmáquina" as InstanciaMaquina
+  class "Definición de\nsubsistema" as DefinicionSubsistema
+  class "Definición\nde dato" as DefinicionDato
+  class "Fuente\nde dato" as FuenteDato
+  class "Definición de\nparámetro" as DefinicionParametro
+  class "Asignación de\nparámetro" as AsignacionParametro
+
+  TipoMaquina "1" -- "0..*" InstanciaMaquina
+  TipoMaquina "1" -- "1..*" DefinicionSubsistema
+  DefinicionSubsistema "1" -- "0..*" DefinicionDato
+
+  InstanciaMaquina "1" -- "0..*" FuenteDato
+
+  DefinicionParametro "1" -- "0..*" AsignacionParametro
+  TipoMaquina "0..1" -- "0..*" AsignacionParametro : valor general
+  InstanciaMaquina "0..1" -- "0..*" AsignacionParametro : valor particular
+}
+
+package "Información operativa" {
+  class "Sesión de trabajo" as SesionTrabajo {
+  workSessionId : UUID
+  sessionSequence : Entero
+  inicio y fin : UTC [si conocidos]
+  estado al corte
+}
+class "Registro\nde dato" as RegistroDato
+  class "Registro\nde estado" as RegistroEstado
+  class "Evento" as Evento
+  class "Alerta" as Alerta {
+    categoria : MACHINE | STATION
+    componenteAfectado
+    severidad
+  }
+  class "Observación" as Observacion
+  class "Notificación" as Notificacion
+
+  InstanciaMaquina "1" -- "0..*" RegistroDato
+InstanciaMaquina "1" -- "0..*" SesionTrabajo
+SesionTrabajo "0..1" -- "0..*" RegistroDato : ciclo de origen
+note bottom of SesionTrabajo : Obligatorio para DATA de P1.
+  DefinicionDato "1" -- "0..*" RegistroDato
+  FuenteDato "1" -- "0..*" RegistroDato
+
+  InstanciaMaquina "1" -- "0..*" RegistroEstado
+  InstanciaMaquina "1" -- "0..*" Evento
+  InstanciaMaquina "1" -- "0..*" Alerta
+  InstanciaMaquina "1" -- "0..*" Observacion
+
+  Alerta "1" -- "0..*" Notificacion
+}
+
+package "Usuarios y acceso" {
+  class "Usuario" as Usuario
+  class "Rol" as Rol
+  class "Permiso" as Permiso
+  class "Asociación\nusuario-máquina" as AsociacionUsuarioMaquina
+  class "Registro de\nauditoría" as RegistroAuditoria
+
+  Usuario "*" -- "*" Rol
+  Rol "*" -- "*" Permiso
+
+  Usuario "1" -- "0..*" AsociacionUsuarioMaquina
+  InstanciaMaquina "1" -- "0..*" AsociacionUsuarioMaquina
+
+  Usuario "1" -- "0..*" Observacion
+  Usuario "1" -- "0..*" Notificacion
+  Usuario "1" -- "0..*" RegistroAuditoria
+}
+left to right direction
+@enduml

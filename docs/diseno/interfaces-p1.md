@@ -8,7 +8,13 @@ El alcance del P1, la dirección visual y los criterios de interacción de esta 
 
 Este documento es una referencia de diseño de interfaz ligada al prototipo; no sustituye las fuentes canónicas ni acredita implementación o validación funcional.
 
-## Confirmado
+## Refinamiento de P1-06
+
+La [consulta por sesiones de trabajo](../contratos/sesiones/README.md) sustituye las ventanas recientes como entrada predeterminada. La ficha abrirá la sesión actual o última completa y permitirá elegir otra o acotar un intervalo interno. El histórico buscará sesiones por intersección de fechas y mostrará una por vez. El resumen y los gráficos compartirán sesión y corte. El contacto seguirá correspondiendo a la máquina.
+
+La adaptación visual y su aprobación corresponden a [#51](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/51). Los criterios de períodos fijos y las imágenes que siguen documentan la base anterior.
+
+## Base visual inicial
 
 - Cuatro vistas: acceso, máquinas autorizadas, detalle de máquina e histórico.
 - Dos variables: RPM del motor y temperatura del refrigerante.
@@ -18,7 +24,7 @@ Este documento es una referencia de diseño de interfaz ligada al prototipo; no 
 - Ocurrencia y recepción conservan significados distintos. La recepción y otros metadatos se consultan mediante el detalle de la variable.
 - Se muestran las fechas y horas de Argentina, sin etiqueta de zona horaria ni configuración de zona en P1. Se conserva el instante UTC original en el intercambio y almacenamiento.
 - La vista podrá crecer con otras variables mediante desplazamiento vertical en incrementos posteriores.
-- La detección de sesiones y los estados operativos permanecen fuera de P1.
+- La base inicial aún no representa ciclos de alimentación ni estados operativos.
 
 Referencia visual elegida:
 
@@ -65,7 +71,7 @@ Referencia visual elegida:
 - Gráfico y tabla representan la misma variable y período, ordenados por ocurrencia.
 - La tabla muestra fecha de medición, valor y unidad; la calidad se señala cuando afecte la interpretación y los metadatos completos permanecen accesibles desde el registro.
 - Si la tabla necesita paginación, se muestran el total y los controles; el gráfico representa el intervalo consultado, no solamente la página visible. No hay truncamiento silencioso.
-- No se incluyen CSV, observaciones, alertas ni sesiones en P1.
+- CSV, observaciones y alertas quedan fuera de P1.
 
 ### Estados alternativos
 
@@ -117,7 +123,7 @@ Ajuste posterior a las capturas del informe de revisión, del 04/11/2026: se ref
 | Tarea | Referencia de interfaz |
 |---|---|
 | [P1-03 · Acceder a una máquina autorizada](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/3) | Acceso, máquinas autorizadas, sesión vencida y acceso denegado. |
-| [P1-06 · Consultar evolución y vigencia](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/6) | Detalle, tendencias recientes, panel de lectura, histórico, filtros y estados de consulta o calidad. |
+| [P1-06 · Consultar evolución y vigencia](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/6) | Selección de sesión, detalle, tendencias, panel de lectura, histórico, filtros y estados de consulta o calidad. |
 
 Los criterios aprobados de esta ficha orientan la implementación. Cuando una interacción del prototipo difiera, se conserva el criterio documentado y se consulta el [informe de revisión](revision-p1/revision.md). Sus cuatro hallazgos se corrigieron: coherencia de calidad entre resumen e histórico, área táctil del detalle móvil, consulta de puntos intermedios y aplicación de filtros mediante «Consultar». El [cierre de revisión](cierre-p1/cierre.md) registra la evidencia visual y estructural y el estado de la prueba interactiva.
 
@@ -142,6 +148,6 @@ El [contexto operativo de Drive](https://docs.google.com/document/d/1lcZKgqRuqjY
 
 - [Registro de incrementos de desarrollo y validación](https://docs.google.com/document/d/1HEcfnedONjGtWyyDrDRskmFqxkQ3vq_fDSl03aKEdiA/edit).
 - [Diseño detallado de la plataforma](https://docs.google.com/document/d/19Twh3hXmds-d8IhhxrvqQUpINPeg9pSi3yKotonV4Go/edit).
-- [Propuesta pendiente de sesiones para P2](../pendiente-p2-sesiones.md).
+- [Gestión avanzada de sesiones pendiente de evaluación](../pendiente-p2-sesiones.md).
 
 La aprobación de los criterios se registra en esta ficha. Las tareas P1-03 y P1-06 de GitHub enlazan esta referencia y el archivo de Figma. La referencia y sus límites se incorporaron al contexto operativo en Drive. La prueba de recorrido manual fue confirmada por el responsable; no se acredita funcionalidad de software.

@@ -1,0 +1,24 @@
+{
+  "summary": "Resumen de la sesión anterior con cero válido",
+  "value": {
+    "asOf": "2026-01-15T12:11:00Z",
+    "items": [
+      {
+        "measurement": {
+          "recordId": "00000000-0000-4000-8000-000000000201",
+          "definitionId": "engine.rpm",
+          "value": 0,
+          "unit": "rpm",
+          "quality": "VALID",
+          "occurredAt": "2026-01-15T12:03:00Z",
+          "receivedAt": "2026-01-15T12:03:02Z",
+          "context": {
+            "sourceId": "rpm-a",
+            "appliedConfigVersion": "cfg-a"
+          }
+        },
+        "freshness": "UNKNOWN"
+      }
+    ]
+  }
+}

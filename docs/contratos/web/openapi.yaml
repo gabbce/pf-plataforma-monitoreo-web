@@ -1,7 +1,7 @@
 openapi: 3.1.2
 info:
   title: API web de la plataforma de monitoreo
-  version: 1.0.0
+  version: 1.1.0
   description: |-
     Contrato de acceso y consulta web del Prototipo 1 para una máquina ficticia y dos variables DATA.
 
@@ -9,7 +9,7 @@ info:
 
     El intercambio Station–plataforma conserva su contrato en /integration/v1. La API web utiliza sesión de usuario. El P1 de desarrollo usa la entrada HTTP local de NGINX. Los atributos de cookie aquí descritos corresponden al acceso por HTTPS de la demo. La configuración de autenticación local se concreta en P1-03.
 
-    Los ejemplos son ficticios. El escenario principal contiene diez instantes por variable y veinte originales DATA. Los ejemplos de lecturas inválidas, desactualizadas, vacías y tardías representan escenarios aislados.
+    Los ejemplos son ficticios. El escenario de regresión contiene diez instantes por variable y veinte originales DATA. La corrida de aceptación de una hora genera 120 DATA. Los ejemplos de sesiones son independientes de esas corridas.
 servers:
   - url: /api/v1
     description: Entrada API en el mismo origen que la web.
@@ -20,6 +20,11 @@ tags:
     description: Listado y detalle autorizado en Gestión.
   - name: Measurements
     description: Consulta operativa autorizada en Registros.
+  - name: WorkSessions
+    description: |-
+      Contrato objetivo de P1-06. Implementación prevista en #50. Gestión comprueba la sesión web y el acceso vigente al chasis en cada solicitud, incluso al reutilizar asOf. La consulta inicial fija asOf si se omite. Las siguientes conservan ese corte UTC para orden, estado, límites, resumen, series y paginación. Las correcciones posteriores solo se ven en cortes nuevos.
+
+      Parámetros repetidos, corte futuro o inválido, fechas sin pareja o from >= to devuelven 400. Se conserva el chasis literal. Tras autorizar el chasis, un ID inexistente o ajeno devuelve el mismo 404 sin datos de otras máquinas.
 security:
   - webSession: []
 paths:
@@ -277,6 +282,196 @@ paths:
           $ref: '#/components/responses/AccessDenied'
         '500':
           $ref: '#/components/responses/ServerError'
+  /machines/{chassis}/work-sessions:
+    parameters:
+      - $ref: '#/components/parameters/Chassis'
+    get:
+      tags: [WorkSessions]
+      operationId: listWorkSessions
+      summary: Listar sesiones por fecha
+      description: >-
+        Sin fechas devuelve todas las sesiones conocidas, de ciclo más reciente a más antiguo. Con ambas fechas filtra por intersección con [from, to). Un fin igual a from se incluye. Se usa el tramo conocido hasta el corte para un ciclo abierto y el primer instante conocido si falta el inicio. Sin evidencia temporal no se atribuyen fechas.
+      parameters:
+        - $ref: '#/components/parameters/RangeStart'
+        - $ref: '#/components/parameters/RangeEnd'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/AsOf'
+      responses:
+        '200':
+          description: Resultado autorizado al corte solicitado.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkSessionPage'
+              examples:
+                list:
+                  $ref: ./ejemplos/work-session-list.json
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /machines/{chassis}/work-sessions/latest:
+    parameters:
+      - $ref: '#/components/parameters/Chassis'
+    get:
+      tags: [WorkSessions]
+      operationId: getLatestWorkSession
+      summary: Seleccionar la sesión actual o última conocida
+      description: >-
+        Incluye la sesión sin finalización confirmada. Si no hay sesiones visibles devuelve 200 con session nula. No retrocede a un ciclo anterior por falta de mediciones.
+      parameters:
+        - $ref: '#/components/parameters/AsOf'
+      responses:
+        '200':
+          description: Resultado autorizado al corte solicitado.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestWorkSession'
+              examples:
+                latest:
+                  $ref: ./ejemplos/work-session-latest.json
+                none:
+                  $ref: ./ejemplos/work-session-none.json
+                unconfirmed:
+                  $ref: ./ejemplos/work-session-unconfirmed.json
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /machines/{chassis}/work-sessions/{workSessionId}:
+    parameters:
+      - $ref: '#/components/parameters/Chassis'
+      - $ref: '#/components/parameters/WorkSessionId'
+    get:
+      tags: [WorkSessions]
+      operationId: getWorkSession
+      summary: Consultar el detalle de una sesión
+      description: >-
+        El mismo formato representa ambos cierres. Los límites desconocidos y la duración indeterminada se devuelven como null.
+      parameters:
+        - $ref: '#/components/parameters/AsOf'
+      responses:
+        '200':
+          description: Resultado autorizado al corte solicitado.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkSessionDetail'
+              examples:
+                detail:
+                  $ref: ./ejemplos/work-session-detail.json
+                corrected:
+                  $ref: ./ejemplos/work-session-corrected.json
+                unknown-duration:
+                  $ref: ./ejemplos/work-session-unknown-duration.json
+                partial:
+                  $ref: ./ejemplos/work-session-partial.json
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '404':
+          $ref: '#/components/responses/WorkSessionNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /machines/{chassis}/work-sessions/{workSessionId}/measurements/latest:
+    parameters:
+      - $ref: '#/components/parameters/Chassis'
+      - $ref: '#/components/parameters/WorkSessionId'
+    get:
+      tags: [WorkSessions]
+      operationId: getWorkSessionMeasurements
+      summary: Consultar las últimas mediciones de la sesión
+      description: >-
+        Última por definición dentro del ciclo, por ocurrencia y luego recordId. Conserva calidad y cero válido. Sin datos devuelve items vacío.
+      parameters:
+        - $ref: '#/components/parameters/AsOf'
+      responses:
+        '200':
+          description: Resultado autorizado al corte solicitado.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestMeasurements'
+              examples:
+                readings:
+                  $ref: ./ejemplos/work-session-readings.json
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '404':
+          $ref: '#/components/responses/WorkSessionNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /machines/{chassis}/work-sessions/{workSessionId}/measurements/history:
+    parameters:
+      - $ref: '#/components/parameters/Chassis'
+      - $ref: '#/components/parameters/WorkSessionId'
+    get:
+      tags: [WorkSessions]
+      operationId: listWorkSessionHistory
+      summary: Consultar una variable de la sesión
+      description: >-
+        Sin from ni to incluye todo el ciclo por identidad, incluso la última o única muestra si coincide con endedAt. Con ambas fechas aplica [from, to) por ocurrencia dentro del ciclo. Orden ascendente por ocurrencia y recordId. Una página excedida conserva el total y devuelve items vacío.
+      parameters:
+        - $ref: '#/components/parameters/DefinitionId'
+        - $ref: '#/components/parameters/RangeStart'
+        - $ref: '#/components/parameters/RangeEnd'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/AsOf'
+      responses:
+        '200':
+          description: Resultado autorizado al corte solicitado.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HistoryPage'
+              examples:
+                history:
+                  $ref: ./ejemplos/work-session-history.json
+                empty:
+                  $ref: ./ejemplos/work-session-empty.json
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '404':
+          $ref: '#/components/responses/WorkSessionNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
 components:
   securitySchemes:
     webSession:
@@ -417,7 +612,37 @@ components:
       schema:
         $ref: '#/components/schemas/UtcInstant'
       example: '2026-01-15T12:11:00Z'
+    WorkSessionId:
+      name: workSessionId
+      in: path
+      required: true
+      description: Identidad del ciclo de alimentación dentro de la máquina autorizada.
+      schema: {type: string, format: uuid}
+    RangeStart:
+      name: from
+      in: query
+      description: Inicio UTC inclusivo. Requiere to.
+      schema:
+        $ref: '#/components/schemas/UtcInstant'
+    RangeEnd:
+      name: to
+      in: query
+      description: Fin UTC exclusivo, posterior a from. Requiere from.
+      schema:
+        $ref: '#/components/schemas/UtcInstant'
   responses:
+    WorkSessionNotFound:
+      description: No hay una sesión visible con ese ID en el chasis autorizado al corte.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            missing:
+              $ref: ./ejemplos/error-work-session-not-found.json
     InvalidRequest:
       description: Estructura o parámetros de la solicitud inválidos.
       headers:
@@ -508,6 +733,81 @@ components:
             serverError:
               $ref: ./ejemplos/error-server.json
   schemas:
+    WorkSession:
+      type: object
+      additionalProperties: false
+      required: [workSessionId, status, startedAt, endedAt, durationSeconds]
+      properties:
+        workSessionId: {type: string, format: uuid}
+        status:
+          type: string
+          enum: [IN_PROGRESS, END_UNCONFIRMED, FINISHED]
+          description: En curso, Finalización sin confirmar o Finalizada. El umbral de inactividad predeterminado es 60 min inclusive.
+        startedAt:
+          description: Ocurrencia del inicio. Nulo mientras falte el evento válido.
+          oneOf:
+            - $ref: '#/components/schemas/UtcInstant'
+            - type: 'null'
+        endedAt:
+          description: Cierre operativo del ciclo, sin exponer la procedencia.
+          oneOf:
+            - $ref: '#/components/schemas/UtcInstant'
+            - type: 'null'
+        durationSeconds:
+          description: Segundos completos entre límites conocidos. Nulo si no hay duración determinada. No representa horas de motor.
+          type: [integer, 'null']
+          minimum: 0
+      if:
+        properties:
+          status: {const: FINISHED}
+      then:
+        if:
+          anyOf:
+            - properties:
+                startedAt: {type: 'null'}
+            - properties:
+                endedAt: {type: 'null'}
+        then:
+          properties:
+            durationSeconds: {type: 'null'}
+      else:
+        properties:
+          endedAt: {type: 'null'}
+          durationSeconds: {type: 'null'}
+    WorkSessionPage:
+      type: object
+      additionalProperties: false
+      required: [asOf, page, size, total, items]
+      properties:
+        asOf:
+          $ref: '#/components/schemas/UtcInstant'
+        page: {type: integer, minimum: 1}
+        size: {type: integer, minimum: 1, maximum: 100}
+        total: {type: integer, minimum: 0}
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkSession'
+    LatestWorkSession:
+      type: object
+      additionalProperties: false
+      required: [asOf, session]
+      properties:
+        asOf:
+          $ref: '#/components/schemas/UtcInstant'
+        session:
+          oneOf:
+            - $ref: '#/components/schemas/WorkSession'
+            - type: 'null'
+    WorkSessionDetail:
+      type: object
+      additionalProperties: false
+      required: [asOf, session]
+      properties:
+        asOf:
+          $ref: '#/components/schemas/UtcInstant'
+        session:
+          $ref: '#/components/schemas/WorkSession'
     UtcInstant:
       type: string
       format: date-time
@@ -584,6 +884,7 @@ components:
             - SESSION_REQUIRED
             - ACCESS_DENIED
             - INVALID_HISTORY_QUERY
+            - WORK_SESSION_NOT_FOUND
             - SERVER_ERROR
           description: Código estable para la interfaz.
     MachineSummary:

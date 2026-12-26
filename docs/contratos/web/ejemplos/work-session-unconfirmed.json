@@ -1,0 +1,13 @@
+{
+  "summary": "Una hora exacta desde la actividad recibida a las 12:10 UTC",
+  "value": {
+    "asOf": "2026-01-15T13:10:00Z",
+    "session": {
+      "workSessionId": "00000000-0000-4000-8000-000000000102",
+      "status": "END_UNCONFIRMED",
+      "startedAt": "2026-01-15T12:05:00Z",
+      "endedAt": null,
+      "durationSeconds": null
+    }
+  }
+}

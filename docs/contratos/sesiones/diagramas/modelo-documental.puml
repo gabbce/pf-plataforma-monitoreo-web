@@ -1,0 +1,108 @@
+@startuml
+!pragma layout smetana
+skinparam dpi 140
+!pragma layout smetana
+top to bottom direction
+title Registros operativos · Colecciones y contenido documental
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 14
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #FFF5E6
+skinparam classBorderColor #8D7455
+skinparam ArrowColor #64748B
+skinparam nodesep 35
+skinparam ranksep 45
+hide methods
+hide circle
+
+class RegistroOperativo <<colección, original>> {
+  instanceId : ID
+  recordId : ID
+  schemaVersion : Entero
+  producerId : ID
+  sequence : Entero
+  workSessionId : UUID [ciclo v2]
+  sessionSequence : Entero [ciclo v2]
+  kind : FamiliaRegistro
+  definitionId : ID
+  subsystemId : ID [opcional]
+  occurredAt : UTC [si válido]
+  timeValidity : VALID | INVALID
+  receivedAt : UTC
+  appliedConfigVersion : ID [cuando aplica]
+  storageClass : OPERATIONAL | REVIEW
+}
+abstract class Payload <<objeto embebido>>
+class Dato <<DATA>> {
+  value : Valor [según calidad]
+  unit : Texto
+  quality : Calidad
+}
+class Estado <<STATE>> {
+  state : Texto [según calidad]
+  quality : Calidad
+}
+class Evento <<EVENT>> {
+  hecho : Texto
+  contexto : Objeto
+}
+class TransicionAlerta <<ALERT_TRANSITION>> {
+  category : MACHINE | STATION
+  componentId : String
+  severity : String
+  activationId : ID
+  transition : STARTED | ENDED
+  evidence : Objeto [opcional]
+}
+class UltimoRegistroPorDefinicion <<colección, proyección>> #F1F6FC {
+  instanceId : ID
+  definitionId : ID
+  recordId : ID
+  occurredAt : UTC
+}
+class PublicacionPendiente <<colección, trabajo recuperable>> #F1F6FC {
+  publicacionId : ID
+  instanceId : ID
+  recordId : ID
+  estado : PENDIENTE | PUBLICADA
+  intentos : Entero
+}
+class SesionTrabajo <<vista lógica>> #EAF4EA {
+  instanceId / producerId
+  workSessionId / sessionSequence
+  inicio / fin al corte
+  procedencia interna del cierre
+}
+class ActividadVisible <<evidencia>> {
+  workSessionId / activitySequence
+  sentAt / receivedAt / visibleAt
+}
+SesionTrabajo "0..1" -- "0..*" RegistroOperativo : identidad
+SesionTrabajo "1" -- "0..*" ActividadVisible
+RegistroOperativo "1" *-- "1" Payload : payload
+Payload <|-- Dato
+Payload <|-- Estado
+Payload <|-- Evento
+Payload <|-- TransicionAlerta
+UltimoRegistroPorDefinicion "0..1" ..> "1" RegistroOperativo : último
+PublicacionPendiente "0..1" ..> "1" RegistroOperativo : publicación
+
+legend bottom
+  MongoDB propio de Registros · No es un esquema ER relacional.
+  RegistroOperativo: índice único (instanceId, recordId); original inmutable.
+  payload es un único objeto embebido según kind, sin colecciones por cada variante.
+  Calidad: VALID, MISSING, INVALID y NOT_EVALUABLE; cero no representa ausencia.
+  Último: único (instanceId, definitionId); reconstruible desde originales con tiempo válido.
+  La última calidad puede ser MISSING, INVALID o NOT_EVALUABLE y se presenta explícita.
+  Pendiente: único (instanceId, recordId) para publicar la transición de alerta.
+  La publicación es recuperable; duplicados de mensajería se consumen idempotentemente.
+  Último y publicación referencian al original por (instanceId, recordId).
+  La unidad de persistencia asegura registro y trabajo recuperable antes del ACK;
+  su mecanismo físico se define al implementar, sin suponer operaciones sueltas atómicas.
+  Gestión es autoridad de los IDs de Instancia, definición, subsistema y configuración.
+  Proyecciones y notificaciones operativas excluyen storageClass=REVIEW.
+La vista por ciclo se reconstruye al corte con originales y evidencia visible.
+endlegend
+@enduml

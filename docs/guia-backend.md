@@ -1,7 +1,8 @@
 # Guía del backend
 
-El [contrato web](contratos/web/openapi.yaml) describe seis operaciones de
-acceso y consulta del P1. Sus [ejemplos JSON](contratos/web/ejemplos/) sirven
+El [contrato web](contratos/web/openapi.yaml) describe el acceso y la consulta
+del P1. Incluye cinco consultas de [sesiones de trabajo](contratos/sesiones/README.md)
+previstas para #50. Sus [ejemplos JSON](contratos/web/ejemplos/) sirven
 como entradas compartidas para escenarios del frontend y futuras pruebas de
 las API. Cada archivo es un objeto Example de OpenAPI. El campo `value`
 contiene el cuerpo o valor HTTP y la descripción identifica el escenario.
@@ -43,7 +44,9 @@ variables reúne veinte originales en diez instantes y que las respuestas de
 histórico y lecturas recientes son coherentes. La corrida principal, los
 resultados vacíos, la lectura inválida y los ejemplos con confirmación tardía
 se pueden consumir como escenarios independientes según la descripción de
-cada ejemplo.
+cada ejemplo. La verificación también cruza los ejemplos de Station y web
+por identidad de ciclo, corte, vencimiento de actividad, muestra en el cierre
+y corrección posterior. Las pruebas de contrato no requieren servicios activos.
 
 ## Compilar y revisar el entorno
 
