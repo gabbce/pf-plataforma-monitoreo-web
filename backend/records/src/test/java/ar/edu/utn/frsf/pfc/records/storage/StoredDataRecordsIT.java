@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -17,6 +18,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import ar.edu.utn.frsf.pfc.records.station.DataContextClient.Context;
 import ar.edu.utn.frsf.pfc.records.station.DataContextClient.TimeValidity;
+import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.HistoryQuery;
+import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.Measurement;
 import ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Result;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
@@ -284,6 +287,7 @@ class StoredDataRecordsIT {
                 assertThat(pause.started().await(5, TimeUnit.SECONDS)).isTrue();
                 var before = readings.latest("000123");
                 cut = before.asOf();
+                assertThat(readings.historyAt(hour(1), cut).total()).isZero();
                 assertThat(FIRST_RECEIPT).isBefore(cut);
                 assertThat(before.items()).isEmpty();
             } finally {
@@ -296,6 +300,8 @@ class StoredDataRecordsIT {
         clock.set(LATER_RECEIPT.plusSeconds(1));
         var restarted = readings(clock);
         assertThat(restarted.latestAt("000123", cut).items()).isEmpty();
+        assertThat(restarted.historyAt(hour(1), cut).total()).isZero();
+        assertThat(restarted.history(hour(1)).items()).extracting(Measurement::recordId).containsExactly("in-flight");
         assertThat(restarted.latest("000123").items()).singleElement()
                 .satisfies(item -> assertThat(item.measurement().recordId()).isEqualTo("in-flight"));
     }
@@ -393,6 +399,120 @@ class StoredDataRecordsIT {
         assertThat(readings.latest("000124").items()).isEmpty();
         assertThat(WRITES).allSatisfy(write -> assertThat(write.concern()).isEqualTo(
                 BsonDocument.parse("{w: 1, j: true}")));
+    }
+
+    @Test
+    void rejectsInvalidHistoryIntervalsDefinitionsAndPageBounds() {
+        var end = OCCURRENCE.plusSeconds(1);
+        for (var invalidEnd : List.of(OCCURRENCE, OCCURRENCE.minusNanos(1))) {
+            assertThatThrownBy(() -> new HistoryQuery("000123", "engine.rpm", OCCURRENCE, invalidEnd, 1, 20))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new HistoryQuery("000123", "unknown", OCCURRENCE, end, 1, 20))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> hour(0)).isInstanceOf(IllegalArgumentException.class);
+        for (int size : List.of(0, 101)) {
+            assertThatThrownBy(() -> new HistoryQuery("000123", "engine.rpm", OCCURRENCE, end, 1, size))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void filtersHistoryAtNanosecondBoundariesAndPreservesOriginalContext() {
+        var from = OCCURRENCE;
+        var to = from.plusNanos(3);
+        var oldSource = context("rpm-old");
+        assertThat(storage.store(measurement("before", "engine.rpm", from.minusNanos(1), BigDecimal.ONE,
+                DataRecord.Quality.VALID, "rpm"), oldSource).status()).isEqualTo(STORED);
+        var zero = record("000123", "zero", "0");
+        assertThat(storage.store(zero, oldSource).status()).isEqualTo(STORED);
+        assertThat(storageAt(LATER_RECEIPT).recognize(zero).status()).isEqualTo(ALREADY_STORED);
+        var changed = new DataRecord(1, "000123", "tie-z", "station-a", 44L, "engine.rpm", "engine",
+                to.minusNanos(1), TimeValidity.VALID, "config-b",
+                new DataRecord.Payload(BigDecimal.ONE, "rpm", DataRecord.Quality.VALID));
+        assertThat(storage.store(changed, context("rpm-new")).status()).isEqualTo(STORED);
+        assertThat(storage.store(measurement("tie-a", "engine.rpm", to.minusNanos(1), BigDecimal.TEN,
+                DataRecord.Quality.INVALID, "rpm"), oldSource).status()).isEqualTo(STORED);
+        assertThat(storage.store(measurement("end", "engine.rpm", to, BigDecimal.ONE,
+                DataRecord.Quality.VALID, "rpm"), oldSource).status()).isEqualTo(STORED);
+        assertThat(storage.store(record("123", "other", "2"), oldSource).status()).isEqualTo(STORED);
+        assertThat(storage.store(review("review", from), context(null)).storageClass()).isEqualTo(REVIEW);
+        var coolant = new Context("embolsadora", "engine.coolant_temperature", "engine", "NUMBER", "°C", "temp");
+        assertThat(storage.store(measurement("temp", "engine.coolant_temperature", from, BigDecimal.TEN,
+                DataRecord.Quality.VALID, "°C"), coolant).status()).isEqualTo(STORED);
+
+        var clock = new MutableClock(LATER_RECEIPT);
+        var reads = readings(clock);
+        reads.prepare();
+        clock.set(LATER_RECEIPT.plusSeconds(1));
+        var first = reads.history(new HistoryQuery("000123", "engine.rpm", from, to, 1, 2));
+        assertThat(first.total()).isEqualTo(3);
+        assertThat(first.items()).containsExactly(
+                new Measurement("zero", "engine.rpm", BigDecimal.ZERO, "rpm", DataRecord.Quality.VALID,
+                        from, FIRST_RECEIPT, new MeasurementReads.HistoricalContext("rpm-old", "config-a")),
+                new Measurement("tie-a", "engine.rpm", null, "rpm", DataRecord.Quality.INVALID,
+                        to.minusNanos(1), FIRST_RECEIPT, new MeasurementReads.HistoricalContext("rpm-old", "config-a")));
+        var second = reads.historyAt(new HistoryQuery("000123", "engine.rpm", from, to, 2, 2), first.asOf());
+        assertThat(second.items()).singleElement().satisfies(item -> {
+            assertThat(item.recordId()).isEqualTo("tie-z");
+            assertThat(item.context()).isEqualTo(new MeasurementReads.HistoricalContext("rpm-new", "config-b"));
+        });
+        assertThat(reads.historyAt(new HistoryQuery("000123", "engine.coolant_temperature", from, to, 1, 20),
+                first.asOf()).items()).extracting(Measurement::recordId).containsExactly("temp");
+        var empty = reads.history(new HistoryQuery("000123", "engine.rpm", from.plusNanos(1), to.minusNanos(1), 1, 20));
+        assertThat(empty.items()).isEmpty();
+        assertThat(empty.total()).isZero();
+    }
+
+    @Test
+    void keepsPagesStableAcrossLatePublicationAndRestart() {
+        var clock = new MutableClock(LATER_RECEIPT);
+        var reads = readings(clock);
+        reads.prepare();
+        for (int minute = 59; minute >= 0; minute--) {
+            var sample = measurement("rpm-" + minute, "engine.rpm", OCCURRENCE.plusSeconds(60L * minute),
+                    BigDecimal.valueOf(minute), DataRecord.Quality.VALID, "rpm");
+            assertThat(storage.store(sample, context("rpm-a")).status()).isEqualTo(STORED);
+            reads.confirmVisible("000123", sample.recordId());
+        }
+        var late = measurement("late", "engine.rpm", OCCURRENCE.plusSeconds(30), BigDecimal.TEN,
+                DataRecord.Quality.VALID, "rpm");
+        assertThat(storageAt(LATER_RECEIPT).store(late, context("rpm-a")).status()).isEqualTo(STORED);
+        clock.set(LATER_RECEIPT.plusSeconds(1));
+        var first = reads.history(hour(1));
+        assertThat(first.asOf()).isEqualTo(clock.instant().truncatedTo(ChronoUnit.MICROS));
+        assertThat(first.total()).isEqualTo(60);
+        reads.confirmVisible("000123", "late");
+        clock.set(LATER_RECEIPT.plusSeconds(2));
+        var restarted = readings(clock);
+        assertThat(restarted.historyAt(hour(1), first.asOf())).isEqualTo(first);
+        for (int page = 1; page <= 3; page++) {
+            var result = restarted.historyAt(hour(page), first.asOf());
+            assertThat(result.asOf()).isEqualTo(first.asOf());
+            assertThat(result.total()).isEqualTo(60);
+            assertThat(result.page()).isEqualTo(page);
+            assertThat(result.size()).isEqualTo(20);
+            assertThat(result.items()).hasSize(20);
+            for (int i = 0; i < 20; i++) {
+                assertThat(result.items().get(i).recordId()).isEqualTo("rpm-" + ((page - 1) * 20 + i));
+            }
+        }
+        for (int page : List.of(4, Integer.MAX_VALUE)) {
+            var beyond = restarted.historyAt(hour(page), first.asOf());
+            assertThat(beyond.items()).isEmpty();
+            assertThat(beyond.total()).isEqualTo(60);
+        }
+        var latest = restarted.latest("000123");
+        assertThat(latest.items().getFirst().measurement().recordId()).isEqualTo("rpm-59");
+        var updated = restarted.historyAt(hour(1), latest.asOf());
+        assertThat(updated.total()).isEqualTo(61);
+        assertThat(updated.items().get(1).recordId()).isEqualTo("late");
+        assertThatThrownBy(() -> restarted.historyAt(hour(1), clock.instant().plusSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static HistoryQuery hour(int page) {
+        return new HistoryQuery("000123", "engine.rpm", OCCURRENCE, OCCURRENCE.plusSeconds(3600), page, 20);
     }
 
     private static void withOneWriteConcernError(String command, Runnable operation) {

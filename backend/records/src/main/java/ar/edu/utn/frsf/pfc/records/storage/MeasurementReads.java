@@ -15,16 +15,24 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.result.UpdateResult;
 
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import static com.mongodb.client.model.Aggregates.limit;
+import static com.mongodb.client.model.Aggregates.match;
+import static com.mongodb.client.model.Aggregates.sort;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.gt;
+import static com.mongodb.client.model.Filters.gte;
+import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.or;
+import static com.mongodb.client.model.Sorts.ascending;
 import static com.mongodb.client.model.Sorts.descending;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.set;
@@ -125,12 +133,45 @@ public final class MeasurementReads {
         }
     }
 
+    public HistoryPage history(HistoryQuery query) {
+        return readHistory(query, issueCut());
+    }
+
+    public HistoryPage historyAt(HistoryQuery query, Instant asOf) {
+        checkCut(asOf);
+        return readHistory(query, asOf);
+    }
+
+    private HistoryPage readHistory(HistoryQuery query, Instant cut) {
+        var from = query.from();
+        var to = query.to();
+        var filter = and(visibleMeasurements(query.chassis(), query.definitionId(), cut),
+                or(gt("occurredAtSecond", from.getEpochSecond()),
+                        and(eq("occurredAtSecond", from.getEpochSecond()), gte("occurredAtNano", from.getNano()))),
+                or(lt("occurredAtSecond", to.getEpochSecond()),
+                        and(eq("occurredAtSecond", to.getEpochSecond()), lt("occurredAtNano", to.getNano()))));
+        long total = originals.countDocuments(filter);
+        long offset = (query.page() - 1L) * query.size();
+        var items = new ArrayList<Measurement>(query.size());
+        if (offset < total) {
+            // The driver's skip helper accepts only int, while MongoDB supports a 64-bit offset.
+            originals.aggregate(List.of(match(filter), sort(ascending("occurredAtSecond", "occurredAtNano", "recordId")),
+                    new Document("$skip", offset), limit(query.size())))
+                    .map(MeasurementReads::measurement).into(items);
+        }
+        return new HistoryPage(cut, query.page(), query.size(), total, List.copyOf(items));
+    }
+
+    private static Bson visibleMeasurements(String chassis, String definition, Instant cut) {
+        return and(eq("instanceId", chassis), eq("storageClass", OPERATIONAL),
+                eq("original.definitionId", definition), lte("visibleAtMicros", micros(cut)),
+                lte("receivedAtMicros", micros(cut)));
+    }
+
     private Latest readAt(String chassis, Instant cut) {
         var items = new ArrayList<LatestMeasurement>(DEFINITIONS.size());
         for (var definition : DEFINITIONS) {
-            var document = originals.find(and(eq("instanceId", chassis), eq("storageClass", OPERATIONAL),
-                    eq("original.definitionId", definition), lte("visibleAtMicros", micros(cut)),
-                    lte("receivedAtMicros", micros(cut))))
+            var document = originals.find(visibleMeasurements(chassis, definition, cut))
                     .sort(descending("occurredAtSecond", "occurredAtNano", "recordId")).first();
             if (document != null) {
                 items.add(new LatestMeasurement(measurement(document), Freshness.UNKNOWN));
@@ -251,6 +292,17 @@ public final class MeasurementReads {
         private static Pending read(Document pending) {
             return pending == null ? null : new Pending(pending.getObjectId("originalId"), pending.getLong("position"));
         }
+    }
+
+    public record HistoryQuery(String chassis, String definitionId, Instant from, Instant to, int page, int size) {
+        public HistoryQuery {
+            if (!DEFINITIONS.contains(definitionId) || !from.isBefore(to) || page < 1 || size < 1 || size > 100) {
+                throw new IllegalArgumentException("Invalid history query");
+            }
+        }
+    }
+
+    public record HistoryPage(Instant asOf, int page, int size, long total, List<Measurement> items) {
     }
 
     public record Latest(Instant asOf, List<LatestMeasurement> items) {
