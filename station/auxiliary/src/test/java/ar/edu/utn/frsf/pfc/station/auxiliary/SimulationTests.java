@@ -2,6 +2,7 @@ package ar.edu.utn.frsf.pfc.station.auxiliary;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.mock.env.MockEnvironment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -160,8 +162,10 @@ class SimulationTests {
         assertThat(run.state()).isEqualTo(State.COMPLETED);
     }
 
-    @Test
-    void continuousRestartSkipsDowntimeRetainsPhaseAndHonorsExplicitStop() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void continuousRestartSkipsDowntimeRetainsPhaseAndHonorsExplicitStop(boolean powered) throws Exception {
+        var cycle = powered ? storage.sessions().powerOn(BASE) : null;
         var id = runner.start(scenario, BASE, Mode.CONTINUOUS, null);
         assertThatThrownBy(() -> runner.start(scenario, BASE, Mode.CONTINUOUS, null))
                 .isInstanceOf(SQLException.class);
@@ -181,11 +185,18 @@ class SimulationTests {
         restart();
         assertThat(store.active()).isEmpty();
         assertThat(runner.execute(id).state()).isEqualTo(State.STOPPED);
-        assertThat(storage.identity().lastSequence()).isEqualTo(4);
+        assertThat(storage.identity().lastSequence()).isEqualTo(powered ? 5 : 4);
+        if (powered) {
+            assertThat(storage.sessions().current()).contains(cycle);
+            assertThat(storage.records(id)).allMatch(row -> row.workSessionId().equals(cycle.id()));
+        }
     }
 
-    @Test
-    void rollsBackBothInsertsOnProcessLossAndResumesExactlyOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollsBackBothInsertsOnProcessLossAndResumesExactlyOnce(boolean powered) throws Exception {
+        var cycle = powered ? storage.sessions().powerOn(BASE) : null;
+        long offset = powered ? 1 : 0;
         var id = runner.start(scenario, BASE, Mode.ACCELERATED, 60L);
         var java = Path.of(System.getProperty("java.home"), "bin", "java");
         var child = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
@@ -199,11 +210,53 @@ class SimulationTests {
             }
         }
         restart();
-        assertThat(storage.identity().lastSequence()).isZero();
+        assertThat(storage.identity().lastSequence()).isEqualTo(offset);
         assertThat(storage.records(id)).isEmpty();
         assertThat(store.get(id).nextSecond()).isZero();
         assertThat(runner.execute(id).records()).isEqualTo(2);
-        assertThat(storage.records(id)).extracting(StationStorage.Original::sequence).containsExactly(1L, 2L);
+        assertThat(storage.records(id)).extracting(StationStorage.Original::sequence)
+                .containsExactly(offset + 1, offset + 2);
+        if (powered) {
+            assertThat(storage.sessions().current()).contains(cycle);
+            assertThat(storage.records(id)).allMatch(row -> row.workSessionId().equals(cycle.id()));
+        }
+    }
+
+    @Test
+    void independentPowerCyclesRetainTheOriginalRunAndExcludeStaleWorkers() throws Exception {
+        var env = new MockEnvironment().withProperty("simulation.at", BASE.toString());
+        assertThatThrownBy(() -> SimulationCommands.power("power-on", storage, env))
+                .isInstanceOf(IllegalStateException.class);
+        env.setProperty("station.sessions.enabled", "true");
+        SimulationCommands.power("power-on", storage, env);
+        var first = storage.sessions().current().orElseThrow();
+        var hour = runner.execute(runner.start(scenario, BASE, Mode.ACCELERATED, 3600L));
+        var shortRun = runner.execute(runner.start(scenario, BASE.plusSeconds(3600), Mode.ACCELERATED, 600L));
+        assertThat(storage.records(hour.id())).hasSize(120)
+                .allMatch(row -> first.id().equals(row.workSessionId()));
+        assertThat(storage.records(shortRun.id())).hasSize(20)
+                .allMatch(row -> first.id().equals(row.workSessionId()));
+        var stale = store.get(runner.start(scenario, BASE.plusSeconds(4200), Mode.CONTINUOUS, null));
+        SimulationCommands.power("power-cut", storage, env);
+        restart();
+        assertThat(store.get(stale.id()).state()).isEqualTo(State.STOPPED);
+        assertThat(storage.sessions().current().orElseThrow().endedAt()).isNull();
+        assertThatThrownBy(() -> runner.start(scenario, BASE, Mode.ACCELERATED, 1L))
+                .isInstanceOf(SQLException.class);
+        env.setProperty("simulation.at", BASE.plusSeconds(8000).toString());
+        SimulationCommands.power("power-on", storage, env);
+        var second = storage.sessions().current().orElseThrow();
+        assertThat(second.id()).isNotEqualTo(first.id());
+        assertThat(second.sequence()).isEqualTo(2);
+        assertThat(store.advance(stale, 1, 1, 1, List.of(new StationStorage.Sample("stale",
+                second.startedAt(), "v1", "engine.rpm", "engine", BigDecimal.ONE, "rpm", "VALID")))).isFalse();
+        assertThat(storage.records(stale.id())).isEmpty();
+        assertThat(storage.pending(150)).hasSize(142).filteredOn(StationStorage.Original::event)
+                .extracting(record -> record.sample().definitionId())
+                .containsExactly("station.session.started", "station.session.started");
+        var realtime = runner.execute(runner.start(scenario, second.startedAt(), Mode.REALTIME, 60L));
+        assertThat(storage.records(realtime.id())).hasSize(2)
+                .allMatch(row -> second.id().equals(row.workSessionId()));
     }
 
     public static void main(String[] args) throws Exception {
@@ -232,9 +285,29 @@ class SimulationTests {
         storage.append("legacy", 0, new StationStorage.Sample("existing", BASE, "v1", "engine.rpm",
                 "engine", BigDecimal.TEN, "rpm", "VALID"));
         var original = storage.records("legacy");
-        try (var db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
-            sql.execute("DROP TABLE simulation");
-            sql.execute("PRAGMA user_version = 1");
+        // Build an actual v1 file instead of relabelling a database with newer columns.
+        file = directory.resolve("legacy.sqlite");
+        try (var input = SqliteDatabase.class.getResourceAsStream("/station-schema.sql");
+                var db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
+            for (var statement : new String(input.readAllBytes(), StandardCharsets.UTF_8).split(";")) {
+                if (!statement.isBlank()) {
+                    sql.execute(statement);
+                }
+            }
+            sql.execute("INSERT INTO station_identity VALUES (1, '000123', 'station-01', 1)");
+            try (var config = db.prepareStatement("INSERT INTO configuration_version VALUES ('v1', ?)")) {
+                config.setString(1, DOCUMENT);
+                config.executeUpdate();
+            }
+            sql.execute("UPDATE configuration_state SET applied_version='v1'");
+            sql.execute("""
+                    INSERT INTO configuration_result VALUES (1,'initial','v1','APPLIED','v1',NULL,NULL,0)
+                    """);
+            sql.execute("INSERT INTO scenario_run VALUES ('legacy','2026-01-15T12:00:00Z','{}',1)");
+            sql.execute("""
+                    INSERT INTO operational_record VALUES (1,'existing','legacy',0,'2026-01-15T12:00:00Z',
+                        'v1','engine.rpm','engine','10','rpm','VALID','PENDING')
+                    """);
         }
         restart();
         assertThat(store.active()).isEmpty();

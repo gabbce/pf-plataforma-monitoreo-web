@@ -1,8 +1,10 @@
 # Sesiones de trabajo de P1
 
 [Contrato de P1-06.3](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/47)
-para Station y emulador. La implementación corresponde a #48 (origen), #49
-(ingesta y reconciliación) y #50 (consulta). La versión actual de la ingesta
+para Station y emulador. El auxiliar implementa la [operación local por
+ciclos](../../../infrastructure/auxiliary/README.md#ciclos-de-alimentación-y-sesiones-de-trabajo)
+de #48. La ingesta y reconciliación corresponden a #49 y la consulta
+autorizada a #50. La versión actual de la ingesta
 solo acepta DATA v1. Habilitar la recepción v2 antes de activar su emisión
 contra un entorno compartido. Mantener la lectura y el reenvío de v1 sin
 modificar originales ni asociarlos por fecha.

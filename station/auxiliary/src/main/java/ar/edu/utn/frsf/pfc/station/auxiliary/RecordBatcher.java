@@ -13,7 +13,7 @@ final class RecordBatcher {
     private static final byte[] PREFIX = "{\"records\":[".getBytes(StandardCharsets.UTF_8);
     private static final byte[] SUFFIX = "]}".getBytes(StandardCharsets.UTF_8);
 
-    record Item(String id, byte[] content) {
+    record Item(String id, byte[] content, String startedSession) {
     }
 
     static List<List<Item>> split(StationStorage.Identity identity, List<StationStorage.Original> page, int maxBytes) {
@@ -38,15 +38,27 @@ final class RecordBatcher {
 
     private static Item encode(StationStorage.Identity identity, StationStorage.Original original) {
         var sample = original.sample();
-        var data = JSON.createObjectNode().put("schemaVersion", 1).put("recordId", sample.recordId())
+        boolean linked = original.workSessionId() != null;
+        var data = JSON.createObjectNode().put("schemaVersion", linked ? 2 : 1).put("recordId", sample.recordId())
                 .put("instanceId", identity.instanceId()).put("producerId", identity.producerId())
-                .put("sequence", original.sequence()).put("kind", "DATA")
-                .put("definitionId", sample.definitionId()).put("subsystemId", sample.subsystemId())
-                .put("occurredAt", sample.occurredAt().toString()).put("timeValidity", "VALID")
-                .put("appliedConfigVersion", sample.appliedVersion());
-        data.putObject("payload").put("value", sample.value()).put("unit", sample.unit())
-                .put("quality", sample.quality());
-        return new Item(sample.recordId(), JSON.writeValueAsBytes(data));
+                .put("sequence", original.sequence()).put("kind", original.event() ? "EVENT" : "DATA")
+                .put("definitionId", sample.definitionId());
+        if (linked) {
+            data.put("workSessionId", original.workSessionId()).put("sessionSequence", original.sessionSequence());
+        }
+        if (!original.event()) {
+            data.put("subsystemId", sample.subsystemId());
+        }
+        data.put("occurredAt", sample.occurredAt().toString()).put("timeValidity", "VALID");
+        if (original.event()) {
+            data.putObject("payload");
+        } else {
+            data.put("appliedConfigVersion", sample.appliedVersion());
+            data.putObject("payload").put("value", sample.value()).put("unit", sample.unit())
+                    .put("quality", sample.quality());
+        }
+        return new Item(sample.recordId(), JSON.writeValueAsBytes(data),
+                "station.session.started".equals(sample.definitionId()) ? original.workSessionId() : null);
     }
 
     static byte[] body(List<Item> items) {

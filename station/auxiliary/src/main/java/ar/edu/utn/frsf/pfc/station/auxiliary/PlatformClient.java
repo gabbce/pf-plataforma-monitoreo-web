@@ -7,8 +7,10 @@ import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 
 import org.springframework.core.env.Environment;
 
@@ -60,6 +62,21 @@ final class PlatformClient implements AutoCloseable {
     <T> java.net.http.HttpResponse<T> send(HttpRequest request, java.net.http.HttpResponse.BodyHandler<T> handler)
             throws IOException, InterruptedException {
         return http.send(request, handler);
+    }
+
+    <T> java.net.http.HttpResponse<T> send(HttpRequest request, java.net.http.HttpResponse.BodyHandler<T> handler,
+            WorkSessions.Permit permit) throws IOException, InterruptedException {
+        try {
+            var response = permit.dispatch(() -> http.sendAsync(request, handler));
+            try {
+                return response.get();
+            } catch (InterruptedException interrupted) {
+                response.cancel(true);
+                throw interrupted;
+            }
+        } catch (SQLException | ExecutionException failure) {
+            throw new IOException("Station request failed", failure);
+        }
     }
 
     @Override

@@ -9,6 +9,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -19,11 +20,21 @@ final class SqliteDatabase {
     private final Path file;
     private final String instance;
     private final String producer;
+    private final int busyTimeout;
 
     SqliteDatabase(Path path, String instance, String producer) {
+        this(path, instance, producer, 5000);
+    }
+
+    private SqliteDatabase(Path path, String instance, String producer, int busyTimeout) {
+        this.busyTimeout = busyTimeout;
         this.file = path.toAbsolutePath().normalize();
         this.instance = required(instance);
         this.producer = required(producer);
+    }
+
+    SqliteDatabase withTimeout(Duration timeout) {
+        return new SqliteDatabase(file, instance, producer, (int) Math.clamp(timeout.toMillis(), 0, busyTimeout));
     }
 
     static String required(String text) {
@@ -37,25 +48,28 @@ final class SqliteDatabase {
         if (Files.exists(file) && Files.size(file) == 0) {
             throw new SQLException("Refusing to provision a truncated database");
         }
-        String schema;
-        try (var input = SqliteDatabase.class.getResourceAsStream("/station-schema.sql")) {
-            schema = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-        }
         transaction(true, true, db -> {
             if (number(db, "PRAGMA user_version") == 0 && number(db, "SELECT count(*) FROM sqlite_schema") == 0) {
-                try (var statement = db.createStatement()) {
-                    for (var sql : schema.split(";")) {
-                        if (!sql.isBlank()) {
-                            statement.execute(sql);
-                        }
-                    }
-                }
+                executeScript(db, "/station-schema.sql");
                 update(db, "INSERT INTO station_identity (id, instance_id, producer_id) VALUES (1, ?, ?)",
                         instance, producer);
             }
             upgradeAndValidate(db);
             return null;
         });
+    }
+
+    private static void executeScript(Connection db, String resource) throws SQLException {
+        try (var input = SqliteDatabase.class.getResourceAsStream(resource);
+                var statement = db.createStatement()) {
+            for (var sql : new String(input.readAllBytes(), StandardCharsets.UTF_8).split(";")) {
+                if (!sql.isBlank()) {
+                    statement.execute(sql);
+                }
+            }
+        } catch (IOException failure) {
+            throw new SQLException("Cannot read " + resource, failure);
+        }
     }
 
     void recover() throws SQLException {
@@ -76,30 +90,16 @@ final class SqliteDatabase {
         validate(db);
         if (number(db, "PRAGMA user_version") == 1) {
             // Old runs have no timing or lifecycle metadata. Leave their originals untouched.
-            try (var sql = db.createStatement()) {
-                sql.execute("""
-                        CREATE TABLE simulation (
-                            run_id TEXT PRIMARY KEY REFERENCES scenario_run,
-                            mode TEXT NOT NULL CHECK (mode IN ('ACCELERATED','REALTIME','CONTINUOUS')),
-                            duration_seconds INTEGER CHECK (duration_seconds > 0),
-                            started_at TEXT NOT NULL,
-                            state TEXT NOT NULL CHECK (state IN ('RUNNING','STOPPED','COMPLETED','FAILED')),
-                            next_second INTEGER NOT NULL DEFAULT 0 CHECK (next_second >= 0),
-                            rpm_reads INTEGER NOT NULL DEFAULT 0 CHECK (rpm_reads >= 0),
-                            coolant_reads INTEGER NOT NULL DEFAULT 0 CHECK (coolant_reads >= 0),
-                            version TEXT NOT NULL REFERENCES configuration_version,
-                            CHECK ((mode = 'CONTINUOUS') = (duration_seconds IS NULL)),
-                            CHECK (next_second <= duration_seconds OR duration_seconds IS NULL)
-                        ) STRICT
-                        """);
-                sql.execute("CREATE UNIQUE INDEX one_active_simulation ON simulation(state) WHERE state = 'RUNNING'");
-                sql.execute("PRAGMA user_version = 2");
-            }
-            validate(db);
+            executeScript(db, "/station-simulation.sql");
         }
         if (number(db, "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'simulation'") != 1) {
             throw new SQLException("Missing simulation schema");
         }
+        if (number(db, "PRAGMA user_version") == 2) {
+            executeScript(db, "/station-sessions.sql");
+            validate(db);
+        }
+        WorkSessions.validate(db);
     }
 
     private void validate(Connection db) throws SQLException {
@@ -139,12 +139,18 @@ final class SqliteDatabase {
 
     private void checkIdentity(Connection db) throws SQLException {
         long version = number(db, "PRAGMA user_version");
-        if ((version != 1 && version != 2) || number(db, """
+        if (version < 1 || version > 3 || number(db, """
                 SELECT count(*) FROM station_identity
                 WHERE id = 1 AND instance_id = ? AND producer_id = ?
                   AND last_sequence = (SELECT coalesce(max(sequence), 0) FROM operational_record)
                 """, instance, producer) != 1) {
             throw new SQLException("Incompatible schema, Station identity or sequence");
+        }
+        if (version == 3 && number(db, """
+                SELECT power_marker IS (SELECT power_marker FROM work_session ORDER BY session_sequence DESC LIMIT 1)
+                FROM station_identity
+                """) != 1) {
+            throw new SQLException("Inconsistent power marker");
         }
     }
 
@@ -161,7 +167,7 @@ final class SqliteDatabase {
         var url = "jdbc:sqlite:" + file.toUri().toASCIIString() + "?mode=" + mode;
         var config = new SQLiteConfig();
         config.enforceForeignKeys(true);
-        config.setBusyTimeout(5000);
+        config.setBusyTimeout(busyTimeout);
         config.setSynchronous(SQLiteConfig.SynchronousMode.FULL);
         try (var db = DriverManager.getConnection(url, config.toProperties());
                 var statement = db.createStatement()) {

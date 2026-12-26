@@ -24,6 +24,7 @@ final class RecordSynchronization implements ApplicationRunner {
     private final Environment environment;
     private final RecordSender.Settings settings;
     private final Duration interval;
+    private final Duration activityInterval;
     private volatile boolean stopping;
     private Thread worker;
 
@@ -32,8 +33,14 @@ final class RecordSynchronization implements ApplicationRunner {
         this.environment = environment;
         settings = RecordSender.Settings.from(environment);
         interval = environment.getProperty("station.records.interval", Duration.class, Duration.ofSeconds(5));
+        activityInterval = environment.getProperty("station.sessions.activity-interval", Duration.class,
+                Duration.ofMinutes(5));
         if (!interval.isPositive()) {
             throw new IllegalArgumentException("Expected positive Station synchronization interval");
+        }
+        if (settings.sessionsEnabled() && (!activityInterval.isPositive()
+                || activityInterval.compareTo(Duration.ofHours(1)) >= 0)) {
+            throw new IllegalArgumentException("Expected positive activity interval below one hour");
         }
     }
 
@@ -43,12 +50,22 @@ final class RecordSynchronization implements ApplicationRunner {
         worker = Thread.ofVirtual().name("station-records").start(() -> {
             try (platform) {
                 var client = new RecordsClient(platform);
-                synchronize(new RecordSender(storage, body -> {
-                    if (stopping) {
-                        throw new InterruptedException();
+                var activity = settings.sessionsEnabled() ? new ActivitySender(storage, platform) : null;
+                if (activity != null) {
+                    activity.start(activityInterval, interval);
+                }
+                try {
+                    synchronize(new RecordSender(storage, (body, permit) -> {
+                        if (stopping) {
+                            throw new InterruptedException();
+                        }
+                        return client.post(body, null, permit);
+                    }, settings, activity));
+                } finally {
+                    if (activity != null) {
+                        activity.stop();
                     }
-                    return client.post(body);
-                }, settings));
+                }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }

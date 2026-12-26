@@ -50,24 +50,31 @@ final class StationConfiguration {
 
     void prepare(ConfigurationClient client) throws IOException, InterruptedException, SQLException {
         // Finish a previously interrupted exchange before fetching another version.
-        sendPending(client);
-        var offer = client.fetch(storage.identity());
+        var permit = storage.sessions().permit();
+        sendPending(client, permit);
+        var offer = client.fetch(storage.identity(), permit);
         var now = clock.instant();
         var rejection = offer.rejection();
         if (rejection == null && !offer.settings().effectiveAt(now)) {
             rejection = "OUTSIDE_VALIDITY_PERIOD";
         }
-        storage.decide(offer.document(), UUID.randomUUID().toString(), now.truncatedTo(ChronoUnit.MICROS), rejection);
-        sendPending(client);
+        storage.decide(offer.document(), UUID.randomUUID().toString(), now.truncatedTo(ChronoUnit.MICROS),
+                rejection, permit);
+        sendPending(client, permit);
         if (rejection != null) {
             throw new IOException("Station rejected configuration: " + rejection);
         }
     }
 
     void sendPending(ConfigurationClient client) throws IOException, InterruptedException, SQLException {
+        sendPending(client, storage.sessions().permit());
+    }
+
+    private void sendPending(ConfigurationClient client, WorkSessions.Permit permit)
+            throws IOException, InterruptedException, SQLException {
         var identity = storage.identity();
         for (var report : storage.reports(true)) {
-            client.send(identity, report);
+            client.send(identity, report, permit);
             storage.confirmReport(report.resultId());
         }
     }

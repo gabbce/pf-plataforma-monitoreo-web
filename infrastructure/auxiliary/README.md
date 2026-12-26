@@ -210,7 +210,7 @@ respuestas HTTP 413 pueden subdividir cada selección. El cursor avanza aun
 si una medición sigue sin confirmación y vuelve al principio tras el recorrido.
 Al reiniciar, la selección se reconstruye desde SQLite.
 
-Un solo emisor utiliza la base durante cada ciclo o comando de envío.
+Un solo emisor ordinario utiliza la base durante cada ciclo o comando de envío.
 El bloqueo del sistema operativo sobre `station.sqlite.delivery.lock`
 se libera al cerrar el canal o terminar el proceso. No borrar el archivo
 mientras esté en uso. Si el servicio encuentra otro emisor, espera al ciclo
@@ -272,6 +272,94 @@ con `-p`, repetirlo en cada operación. La opción `down --volumes` elimina
 el volumen SQLite del proyecto. Conservar el volumen mantiene el archivo
 `station.sqlite` en el mismo almacenamiento. El respaldo independiente
 requiere una copia separada y un procedimiento de restauración.
+
+## Ciclos de alimentación y sesiones de trabajo
+
+El auxiliar implementa el [contrato de sesiones](../../docs/contratos/sesiones/README.md).
+Hasta que la ingesta admita v2 (#49), mantener `STATION_SESSIONS_ENABLED=false`
+en la plataforma compartida. Es el valor predeterminado. Para probar v2 usar
+una Instancia de prueba aislada, una credencial de prueba y un receptor
+compatible con los eventos y la actividad. La suite del módulo incluye ese
+receptor HTTP local y bases temporales. Se ejecuta desde la raíz con
+`./mvnw -pl station/auxiliary -am verify`.
+
+Al abrir una base SQLite anterior, el auxiliar migra el esquema local a
+`user_version=3` en una transacción. Detener los procesos antiguos y respaldar
+el volumen antes de actualizar. Conservar el chasis y el productor. Los
+originales v1 mantienen formato, secuencia, configuración y entregas.
+Una corrida anterior interrumpida puede completarse o detenerse antes de
+activar el primer ciclo. Nunca se le atribuye una sesión retroactivamente.
+Para volver a una versión anterior del auxiliar se necesita un respaldo
+compatible. Proteger también los nuevos pendientes antes de cualquier cambio.
+
+### Operación por consola
+
+Ejemplo de una hora acelerada con fechas de prueba. Partir de la base
+provisionada y la configuración preparada. Definir `STATION_PLATFORM_URL`
+y `STATION_SECRET_PATH` para el receptor de pruebas y su credencial. Mantener
+esas variables y el mismo proyecto Compose en las consolas que se utilicen.
+
+```bash
+export STATION_SESSIONS_ENABLED=true
+station=(docker compose -f infrastructure/auxiliary/compose.yaml -f infrastructure/auxiliary/compose.sync.yaml)
+"${station[@]}" up -d --build --wait
+aux() { "${station[@]}" run --rm --no-deps auxiliary "$@"; }
+aux power-on --simulation.at=2026-01-15T12:00:00Z
+aux simulate --simulation.base=2026-01-15T12:00:00Z
+aux power-off --simulation.at=2026-01-15T13:00:00Z
+aux power-status
+```
+
+Para ritmo real, omitir las fechas. Ejecutar `aux power-on` y luego
+`aux simulate --simulation.mode=continuous`. Desde otra consola con el mismo
+entorno y la función `aux`, usar `aux power-status` y `aux power-off`.
+
+| Comando | Efecto |
+| --- | --- |
+| `power-on` | Guarda el marcador de alimentación, el UUID, el ordinal y el inicio pendiente juntos. Repetirlo encendida conserva el ciclo. Puede quedar sin DATA. |
+| `power-status` | Muestra el estado local de alimentación, la identidad y los límites del ciclo. `NONE` indica que todavía no se usaron ciclos. |
+| `power-off` | Detiene la corrida, persiste el cierre e intenta entregarlo con prioridad aunque otro lote esté en vuelo. |
+| `power-cut` | Interrumpe la corrida y marca el corte simulado sin guardar ni transmitir un evento de fin. El próximo encendido crea otra sesión. |
+| `stop-simulation` | Finaliza la corrida y mantiene la alimentación. Se pueden generar varias corridas en la misma sesión. |
+
+Los estados locales `ON`, `OFF` y `CUT` modelan la señal del simulador. La
+plataforma determina el estado web. Reiniciar Java o un contenedor conserva
+el marcador y los pendientes. Después del primer encendido, para generar
+mediciones debe haber alimentación. Deshabilitar el transporte v2 conserva
+los originales pendientes y no los convierte a v1.
+
+En escenarios históricos especificar inicio, base y fin en UTC con `Z`.
+La base de cada corrida debe ser igual o posterior al encendido. El cierre
+explícito debe incluir la última muestra. Si se omite su instante, se usa
+la hora actual o la última ocurrencia del ciclo si el escenario se adelantó.
+Los eventos consumen secuencia de productor y quedan fuera de los contadores
+de DATA de la corrida. El reenvío por corrida mantiene su alcance de DATA.
+
+### Envío y recuperación
+
+Los comandos de alimentación toman la configuración de argumentos `--clave=valor`,
+propiedades JVM y variables de entorno. Usar los mismos valores que en el
+servicio. Para el cierre, conservar la opción v2 activa y montar el secreto
+también en la consola. El plazo `STATION_SESSIONS_SHUTDOWN_TIMEOUT` (5 s por
+defecto) rige desde la entrada al comando Java e incluye la espera de SQLite,
+la solicitud y la confirmación local. El arranque del contenedor queda fuera
+de ese plazo. Ante un fallo de persistencia el comando informa el error.
+Revisar el estado y el almacenamiento antes de suponer que se guardó el cierre.
+
+Sin confirmación, el cierre queda pendiente. El servicio de sincronización
+lo reintenta al volver a contar con alimentación y enlace, con el ID e
+instante originales. Un rechazo explícito conserva el motivo para revisión.
+El cierre prioritario no espera al bloqueo de los lotes ordinarios. Los
+envíos ya iniciados pueden registrar su respuesta, sin iniciar nuevos lotes
+con la máquina apagada.
+
+Tras confirmar un inicio como `OPERATIONAL`, se emite un pulso autenticado.
+El servicio lo repite mientras haya alimentación, incluso sin una corrida,
+y genera otro al recuperar el enlace. Cada pulso reserva una secuencia y
+usa la hora UTC del intercambio. No se encola ni reenvía. Configurar
+`STATION_SESSIONS_ACTIVITY_INTERVAL` (5 min por defecto) por debajo de una
+hora, dejando margen para las tolerancias del receptor. Estos valores son
+parámetros del prototipo pendientes de validación física.
 
 ## Simulación de mediciones
 

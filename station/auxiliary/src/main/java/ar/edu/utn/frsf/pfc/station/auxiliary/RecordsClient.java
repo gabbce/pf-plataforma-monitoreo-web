@@ -3,6 +3,7 @@ package ar.edu.utn.frsf.pfc.station.auxiliary;
 import java.io.IOException;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -30,9 +31,22 @@ final class RecordsClient {
     }
 
     Response post(byte[] body) throws IOException, InterruptedException {
+        return post(body, null);
+    }
+
+    Response post(byte[] body, Duration remaining) throws IOException, InterruptedException {
+        return post(body, remaining, null);
+    }
+
+    Response post(byte[] body, Duration remaining, WorkSessions.Permit permit) throws IOException, InterruptedException {
         var request = platform.request("records").header("Content-Type", "application/json")
-                .header("Accept", "application/json").POST(BodyPublishers.ofByteArray(body)).build();
-        var response = platform.send(request, BodyHandlers.limiting(BodyHandlers.ofByteArray(), 1_048_576));
+                .header("Accept", "application/json").POST(BodyPublishers.ofByteArray(body));
+        if (remaining != null) {
+            request.timeout(remaining);
+        }
+        var handler = BodyHandlers.limiting(BodyHandlers.ofByteArray(), 1_048_576);
+        var response = permit == null ? platform.send(request.build(), handler)
+                : platform.send(request.build(), handler, permit);
         var type = response.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].strip();
         if (response.statusCode() != 200 || !type.equalsIgnoreCase("application/json")) {
             return new Response(response.statusCode(), Map.of());

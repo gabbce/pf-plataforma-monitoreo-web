@@ -5,10 +5,12 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -28,12 +30,32 @@ final class StationStorage {
     private final SqliteDatabase database;
     private final Path path;
 
+    @Autowired
     StationStorage(@Value("${station.storage.sqlite-path}") String path,
             @Value("${station.instance-id}") String instance, @Value("${station.producer-id}") String producer)
             throws SQLException {
         this.path = Path.of(path);
         database = new SqliteDatabase(this.path, instance, producer);
         database.recover();
+    }
+
+    private StationStorage(Path path, SqliteDatabase database) {
+        this.path = path;
+        this.database = database;
+    }
+
+    // Shutdown only operates on an existing powered database. Do not run startup
+    // migrations or a full integrity scan ahead of the bounded close transaction.
+    static StationStorage forShutdown(Path path, String instance, String producer) {
+        return new StationStorage(path, new SqliteDatabase(path, instance, producer));
+    }
+
+    StationStorage withTimeout(Duration timeout) {
+        return new StationStorage(path, database.withTimeout(timeout));
+    }
+
+    WorkSessions sessions() {
+        return new WorkSessions(database);
     }
 
     Path path() {
@@ -68,7 +90,13 @@ final class StationStorage {
 
     // A null rejection reason means the caller validated and accepted the complete configuration.
     boolean decide(Configuration offered, String resultId, Instant reportedAt, String rejection) throws SQLException {
+        return decide(offered, resultId, reportedAt, rejection, sessions().permit());
+    }
+
+    boolean decide(Configuration offered, String resultId, Instant reportedAt, String rejection,
+            WorkSessions.Permit permit) throws SQLException {
         return database.write(db -> {
+            permit.check(db);
             int created = update(db, "INSERT INTO configuration_version VALUES (?, ?) ON CONFLICT(version) DO NOTHING",
                     required(offered.version()), offered.document());
             if (created == 0) {
@@ -144,7 +172,15 @@ final class StationStorage {
             String subsystemId, BigDecimal value, String unit, String quality) {
     }
 
-    record Original(String runId, long position, long sequence, Sample sample, String delivery) {
+    record Original(String runId, long position, long sequence, Sample sample, String delivery,
+            String workSessionId, long sessionSequence) {
+        Original(String runId, long position, long sequence, Sample sample, String delivery) {
+            this(runId, position, sequence, sample, delivery, null, 0);
+        }
+
+        boolean event() {
+            return runId == null;
+        }
     }
 
     SimulationStore simulations() {
@@ -155,24 +191,30 @@ final class StationStorage {
         return database.write(db -> append(db, runId, position, sample));
     }
 
+    static long nextSequence(Connection db) throws SQLException {
+        update(db, "UPDATE station_identity SET last_sequence = last_sequence + 1");
+        return number(db, "SELECT last_sequence FROM station_identity");
+    }
+
     static long append(Connection db, String runId, long position, Sample sample) throws SQLException {
+        var session = WorkSessions.forAcquisition(db, sample.occurredAt());
         if (update(db, """
                 UPDATE scenario_run SET next_position = next_position + 1
                 WHERE run_id = ? AND next_position = ?
-                """, runId, position) != 1) {
-            throw new SQLException("Unknown run or stale position");
+                  AND (SELECT work_session_id FROM simulation WHERE run_id = scenario_run.run_id) IS ?
+                """, runId, position, session) != 1) {
+            throw new SQLException("Unknown run, stale position or incompatible session");
         }
-        update(db, "UPDATE station_identity SET last_sequence = last_sequence + 1");
-        long sequence = number(db, "SELECT last_sequence FROM station_identity");
+        long sequence = nextSequence(db);
         int inserted = update(db, """
                 INSERT INTO operational_record (sequence, record_id, run_id, position, occurred_at,
-                    applied_version, definition_id, subsystem_id, value, unit, quality)
-                SELECT ?, ?, ?, ?, ?, applied_version, ?, ?, ?, ?, ?
-                FROM configuration_state WHERE applied_version = ?
+                    applied_version, definition_id, subsystem_id, value, unit, quality, work_session_id, session_sequence)
+                SELECT ?, ?, ?, ?, ?, applied_version, ?, ?, ?, ?, ?, work_session_id, session_sequence
+                FROM configuration_state LEFT JOIN work_session ON work_session_id = ? WHERE applied_version = ?
                 """, sequence, required(sample.recordId()), runId, position, sample.occurredAt().toString(),
                 required(sample.definitionId()), sample.subsystemId(),
                 sample.value() == null ? null : sample.value().toString(), required(sample.unit()),
-                sample.quality(), sample.appliedVersion());
+                sample.quality(), session, sample.appliedVersion());
         if (inserted != 1) {
             throw new SQLException("Configuration missing or changed during generation");
         }
@@ -214,13 +256,13 @@ final class StationStorage {
                 """, StationStorage::original, after, through, limit)).reversed();
     }
 
-    private static Original original(ResultSet row) throws SQLException {
+    static Original original(ResultSet row) throws SQLException {
         var value = row.getString("value");
         var sample = new Sample(row.getString("record_id"), Instant.parse(row.getString("occurred_at")),
                 row.getString("applied_version"), row.getString("definition_id"), row.getString("subsystem_id"),
                 value == null ? null : new BigDecimal(value), row.getString("unit"), row.getString("quality"));
         return new Original(row.getString("run_id"), row.getLong("position"), row.getLong("sequence"),
-                sample, row.getString("delivery"));
+                sample, row.getString("delivery"), row.getString("work_session_id"), row.getLong("session_sequence"));
     }
 
     record Delivery(String recordId, String status, String storageClass, String reason) {

@@ -36,12 +36,13 @@ final class SimulationStore {
         }
         var id = UUID.randomUUID().toString();
         return database.write(db -> {
+            var cycle = WorkSessions.forAcquisition(db, base);
             update(db, "INSERT INTO scenario_run (run_id, base_time, scenario) VALUES (?, ?, ?)",
                     id, base.toString(), scenario.document());
             if (update(db, """
-                    INSERT INTO simulation (run_id, mode, duration_seconds, started_at, state, version)
-                    SELECT ?, ?, ?, ?, 'RUNNING', applied_version FROM configuration_state WHERE applied_version = ?
-                    """, id, mode.name(), duration, now.toString(), version) != 1) {
+                    INSERT INTO simulation (run_id, mode, duration_seconds, started_at, state, version, work_session_id)
+                    SELECT ?, ?, ?, ?, 'RUNNING', applied_version, ? FROM configuration_state WHERE applied_version = ?
+                    """, id, mode.name(), duration, now.toString(), cycle, version) != 1) {
                 throw new SQLException("Missing or changed configuration");
             }
             return id;

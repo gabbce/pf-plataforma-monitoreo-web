@@ -30,11 +30,12 @@ final class ConfigurationClient implements AutoCloseable {
         this.platform = platform;
     }
 
-    ConfigurationOffer fetch(StationStorage.Identity identity) throws IOException, InterruptedException {
+    ConfigurationOffer fetch(StationStorage.Identity identity, WorkSessions.Permit permit)
+            throws IOException, InterruptedException {
         var path = "configuration?instanceId=" + encode(identity.instanceId())
                 + "&producerId=" + encode(identity.producerId());
         var request = platform.request(path).GET().header("Accept", "application/json").build();
-        var response = platform.send(request, BodyHandlers.limiting(BodyHandlers.ofByteArray(), 65536));
+        var response = platform.send(request, BodyHandlers.limiting(BodyHandlers.ofByteArray(), 65536), permit);
         if (response.statusCode() != 200) {
             throw new IOException("Configuration query failed: HTTP " + response.statusCode());
         }
@@ -45,7 +46,8 @@ final class ConfigurationClient implements AutoCloseable {
         return ConfigurationOffer.parse(response.body(), identity.instanceId());
     }
 
-    void send(StationStorage.Identity identity, StationStorage.Report report) throws IOException, InterruptedException {
+    void send(StationStorage.Identity identity, StationStorage.Report report, WorkSessions.Permit permit)
+            throws IOException, InterruptedException {
         var body = JSON.createObjectNode()
                 .put("instanceId", identity.instanceId()).put("producerId", identity.producerId())
                 .put("resultId", report.resultId()).put("configVersion", report.version())
@@ -54,7 +56,7 @@ final class ConfigurationClient implements AutoCloseable {
                 .put("reportedAt", report.reportedAt() == null ? null : report.reportedAt().toString());
         var request = platform.request("configuration-results").header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
-        var response = platform.send(request, BodyHandlers.discarding());
+        var response = platform.send(request, BodyHandlers.discarding(), permit);
         if (response.statusCode() != 204) {
             throw new IOException("Configuration report failed: HTTP " + response.statusCode());
         }
