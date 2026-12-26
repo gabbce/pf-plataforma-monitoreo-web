@@ -1,6 +1,7 @@
 package ar.edu.utn.frsf.pfc.records.storage;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -129,7 +130,7 @@ public final class MeasurementReads {
         prepare();
         var state = recover();
         if (micros(asOf) > state.floorMicros() || asOf.isAfter(clock.instant())) {
-            throw new IllegalArgumentException("Invalid visibility cut");
+            throw new InvalidVisibilityCut();
         }
     }
 
@@ -151,12 +152,12 @@ public final class MeasurementReads {
                 or(lt("occurredAtSecond", to.getEpochSecond()),
                         and(eq("occurredAtSecond", to.getEpochSecond()), lt("occurredAtNano", to.getNano()))));
         long total = originals.countDocuments(filter);
-        long offset = (query.page() - 1L) * query.size();
+        var offset = query.page().subtract(BigInteger.ONE).multiply(BigInteger.valueOf(query.size()));
         var items = new ArrayList<Measurement>(query.size());
-        if (offset < total) {
+        if (offset.compareTo(BigInteger.valueOf(total)) < 0) {
             // The driver's skip helper accepts only int, while MongoDB supports a 64-bit offset.
             originals.aggregate(List.of(match(filter), sort(ascending("occurredAtSecond", "occurredAtNano", "recordId")),
-                    new Document("$skip", offset), limit(query.size())))
+                    new Document("$skip", offset.longValueExact()), limit(query.size())))
                     .map(MeasurementReads::measurement).into(items);
         }
         return new HistoryPage(cut, query.page(), query.size(), total, List.copyOf(items));
@@ -294,15 +295,22 @@ public final class MeasurementReads {
         }
     }
 
-    public record HistoryQuery(String chassis, String definitionId, Instant from, Instant to, int page, int size) {
+    public static final class InvalidVisibilityCut extends IllegalArgumentException {
+    }
+
+    public record HistoryQuery(String chassis, String definitionId, Instant from, Instant to, BigInteger page, int size) {
+        public HistoryQuery(String chassis, String definitionId, Instant from, Instant to, int page, int size) {
+            this(chassis, definitionId, from, to, BigInteger.valueOf(page), size);
+        }
+
         public HistoryQuery {
-            if (!DEFINITIONS.contains(definitionId) || !from.isBefore(to) || page < 1 || size < 1 || size > 100) {
+            if (!DEFINITIONS.contains(definitionId) || !from.isBefore(to) || page.signum() < 1 || size < 1 || size > 100) {
                 throw new IllegalArgumentException("Invalid history query");
             }
         }
     }
 
-    public record HistoryPage(Instant asOf, int page, int size, long total, List<Measurement> items) {
+    public record HistoryPage(Instant asOf, BigInteger page, int size, long total, List<Measurement> items) {
     }
 
     public record Latest(Instant asOf, List<LatestMeasurement> items) {

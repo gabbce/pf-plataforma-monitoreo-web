@@ -1,6 +1,7 @@
 package ar.edu.utn.frsf.pfc.records.storage;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -490,7 +491,7 @@ class StoredDataRecordsIT {
             var result = restarted.historyAt(hour(page), first.asOf());
             assertThat(result.asOf()).isEqualTo(first.asOf());
             assertThat(result.total()).isEqualTo(60);
-            assertThat(result.page()).isEqualTo(page);
+            assertThat(result.page()).isEqualTo(BigInteger.valueOf(page));
             assertThat(result.size()).isEqualTo(20);
             assertThat(result.items()).hasSize(20);
             for (int i = 0; i < 20; i++) {
@@ -502,6 +503,12 @@ class StoredDataRecordsIT {
             assertThat(beyond.items()).isEmpty();
             assertThat(beyond.total()).isEqualTo(60);
         }
+        var huge = new HistoryQuery("000123", "engine.rpm", OCCURRENCE, OCCURRENCE.plusSeconds(3600),
+                BigInteger.TEN.pow(30), 100);
+        var outside = restarted.historyAt(huge, first.asOf());
+        assertThat(outside.page()).isEqualTo(huge.page());
+        assertThat(outside.total()).isEqualTo(60);
+        assertThat(outside.items()).isEmpty();
         var latest = restarted.latest("000123");
         assertThat(latest.items().getFirst().measurement().recordId()).isEqualTo("rpm-59");
         var updated = restarted.historyAt(hour(1), latest.asOf());

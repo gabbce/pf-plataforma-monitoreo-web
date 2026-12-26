@@ -95,7 +95,17 @@ class ApiGatewayRoutingTests {
 
     @Test
     void forwardsLatestMeasurementsAndSessionCookieToRecords() throws Exception {
-        String path = "/api/v1/machines/000123/measurements/latest";
+        assertMeasurementRequest("/api/v1/machines/000123/measurements/latest", "");
+    }
+
+    @Test
+    void forwardsHistoryWithItsQueryAndSessionToRecords() throws Exception {
+        assertMeasurementRequest("/api/v1/machines/000123/measurements/history",
+                "?definitionId=engine.rpm&from=2026-01-15T12%3A00%3A00Z&to=2026-01-15T13%3A00%3A00Z"
+                        + "&page=2&size=20&asOf=2026-01-15T14%3A00%3A00Z");
+    }
+
+    private void assertMeasurementRequest(String path, String query) throws Exception {
         String session = "PFC_SESSION=fixture-session";
         String payload = "{\"asOf\":\"2026-01-15T12:00:00Z\",\"items\":[]}";
         var forwarded = new CompletableFuture<String>();
@@ -110,8 +120,8 @@ class ApiGatewayRoutingTests {
             }
         });
         try {
-            var response = send(request(path).header("Cookie", session).GET().build());
-            assertThat(forwarded.get(5, TimeUnit.SECONDS)).isEqualTo(path + " " + session);
+            var response = send(request(path + query).header("Cookie", session).GET().build());
+            assertThat(forwarded.get(5, TimeUnit.SECONDS)).isEqualTo(path + query + " " + session);
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
             assertThat(response.body()).isEqualTo(payload);
@@ -227,7 +237,8 @@ class ApiGatewayRoutingTests {
         assertNotRouted("GET", "/api/v1/machines/000123/");
         assertNotRouted("POST", "/api/v1/machines/000123/measurements/latest");
         assertNotRouted("GET", "/api/v1/machines/000123/measurements/latest/");
-        assertNotRouted("GET", "/api/v1/machines/000123/measurements/history");
+        assertNotRouted("POST", "/api/v1/machines/000123/measurements/history");
+        assertNotRouted("GET", "/api/v1/machines/000123/measurements/history/");
         assertNotRouted("GET", "/api/v1/actuator/health");
         assertNotRouted("GET", "/integration/v1/auth/csrf");
         assertNotRouted("POST", "/api/v1/records");

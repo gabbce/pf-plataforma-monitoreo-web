@@ -28,7 +28,7 @@ comparten con MongoDB la red privada `records-db`.
 NGINX sirve el frontend y reenvía `/api` y `/integration` a Spring Cloud
 Gateway. Gateway conserva el método, la ruta y los parámetros. Las rutas web
 de ingreso, listado y detalle de máquinas llegan a Gestión. Registros recibe
-DATA en `POST /integration/v1/records` y atiende la consulta de últimas lecturas.
+DATA en `POST /integration/v1/records` y atiende las consultas de últimas lecturas e histórico.
 Gateway dirige a Gestión las rutas
 `GET /integration/v1/configuration` y `POST /integration/v1/configuration-results`.
 Las sondas Actuator de los servicios son internas.
@@ -445,6 +445,37 @@ de visibilidad y las consultas. Los originales con recepción anterior que
 se confirman después del corte quedan fuera de ese corte. El entorno central
 ejecuta una instancia de Registros que coordina las publicaciones y las
 lecturas sobre MongoDB standalone.
+
+## Histórico autorizado
+
+`GET /api/v1/machines/{chassis}/measurements/history` consulta una variable por
+vez. Conservar el chasis textual, incluidos los ceros iniciales. Registros
+comprueba con Gestión la sesión `PFC_SESSION` y el acceso vigente en cada
+página. El corte de visibilidad no concede acceso.
+
+Ejemplo para la primera página de la hora simulada con una sesión vigente
+
+```http
+GET /api/v1/machines/000123/measurements/history?definitionId=engine.rpm&from=2026-01-15T12:00:00Z&to=2026-01-15T13:00:00Z
+```
+
+- `definitionId` admite `engine.rpm` o `engine.coolant_temperature`.
+- `from` y `to` son instantes UTC terminados en `Z`. Se filtra por ocurrencia
+  desde `from` inclusive hasta `to` exclusivo y se ordena por ocurrencia y
+  luego por `recordId`, ambos ascendentes.
+- `page` comienza en 1 y `size` admite de 1 a 100. Por defecto se devuelven
+  hasta 20 mediciones de la primera página.
+- Para iniciar una consulta se puede omitir `asOf`. Para continuar, enviar
+  el mismo `asOf` en todas las páginas y variables. También se puede usar
+  el corte de `latest`. Las confirmaciones posteriores requieren un corte nuevo.
+
+La respuesta incluye `asOf`, `page`, `size`, `total` e `items`. Una página
+fuera de rango devuelve `200` con `items` vacío y conserva el total del filtro.
+Los parámetros inválidos o repetidos y los cortes futuros devuelven `400`.
+Se aplican los mismos errores de sesión, acceso y servicio que en `latest`.
+Las respuestas llevan `Cache-Control: no-store`. Ver el
+[contrato web](../../docs/contratos/web/openapi.yaml) y la
+[prueba integrada](../auxiliary/README.md#aceptación-integrada-de-p1-05).
 
 ## Resguardo de configuración
 

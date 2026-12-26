@@ -13,6 +13,7 @@ from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "2026-01-15T12:00:00Z"
@@ -78,15 +79,15 @@ def snapshot(platform):
     return json.loads(run(*platform, "exec", "-T", "mongodb", "mongosh", "--nodb", "--quiet", "--eval", script))
 
 
-def latest(folder, password, originals):
+def web_measurements(folder, password, originals, postgres):
     cookies = str(folder / "cookies")
-    curl = ["curl", "-fsS", "--max-time", "20", "--noproxy", "*", "-b", cookies, "-c", cookies]
+    curl = ["curl", "-sS", "--max-time", "20", "--noproxy", "*", "-b", cookies, "-c", cookies]
     api = f"http://localhost:{PORT}/api/v1"
-    csrf = json.loads(run(*curl, api + "/auth/csrf"))["token"]
-    run(*curl, "-H", "Content-Type: application/json", "-H", "X-CSRF-TOKEN: " + csrf,
+    csrf = json.loads(run(*curl, "-f", api + "/auth/csrf"))["token"]
+    run(*curl, "-f", "-H", "Content-Type: application/json", "-H", "X-CSRF-TOKEN: " + csrf,
         "--data-binary", "@-", api + "/auth/session",
         data=json.dumps({"identifier": "tecnico-ejemplo", "password": password}))
-    result = json.loads(run(*curl, api + f"/machines/{CHASSIS}/measurements/latest"), parse_float=Decimal)
+    result = json.loads(run(*curl, "-f", api + f"/machines/{CHASSIS}/measurements/latest"), parse_float=Decimal)
     expected = {item["original"]["definitionId"]: item for item in originals}
     assert len(result["items"]) == 2
     for item in result["items"]:
@@ -98,6 +99,38 @@ def latest(folder, password, originals):
         assert reading["unit"] == value["payload"]["unit"] and reading["quality"] == "VALID"
         assert reading["occurredAt"] == value["occurredAt"] and reading["receivedAt"] == stored["receivedAt"]
         assert reading["context"]["appliedConfigVersion"] == value["appliedConfigVersion"]
+
+    def history(definition, page, chassis=CHASSIS, status=200):
+        query = urlencode({"definitionId": definition, "from": BASE, "to": "2026-01-15T13:00:00Z",
+                           "page": page, "asOf": result["asOf"]})
+        url = api + f"/machines/{chassis}/measurements/history?" + query
+        body, code = run(*curl, "-w", "\\n%{http_code}", url).rsplit("\n", 1)
+        assert int(code) == status, (page, status, code)
+        return json.loads(body, parse_float=Decimal)
+
+    for definition in ("engine.rpm", "engine.coolant_temperature"):
+        expected = [entry for entry in originals if entry["original"]["definitionId"] == definition]
+        for page in range(1, 4):
+            response = history(definition, page)
+            items = response.pop("items")
+            assert response == {"asOf": result["asOf"], "page": page, "size": 20, "total": 60}
+            for reading, entry in zip(items, expected[(page - 1) * 20:page * 20], strict=True):
+                original = entry["original"]
+                assert reading["definitionId"] == definition and reading["recordId"] == original["recordId"]
+                assert reading["occurredAt"] == original["occurredAt"] and reading["receivedAt"] == entry["receivedAt"]
+                assert reading["value"] == Decimal(original["payload"]["value"])
+                assert reading["unit"] == original["payload"]["unit"] and reading["quality"] == "VALID"
+                assert reading["context"]["appliedConfigVersion"] == original["appliedConfigVersion"]
+
+    outside = history("engine.rpm", 2**31)
+    assert outside["page"] == 2**31 and outside["total"] == 60 and outside["items"] == []
+    denied = history("engine.rpm", 1, chassis="123", status=403)
+    assert denied["code"] == "ACCESS_DENIED" and set(denied) == {"type", "title", "status", "code"}
+    assert history("engine.rpm", 1)["total"] == 60
+    # Revoke only the permission in the disposable fixture, keeping the same session and cut.
+    postgres("""DELETE FROM management.web_role_permission
+                WHERE role_id = 'TECHNICAL_SERVICE' AND permission_id = 'MACHINE_READ'""")
+    assert history("engine.rpm", 2, status=403) == denied
 
 
 def compare_scenario(originals, local, version):
@@ -236,7 +269,7 @@ def main():
         accepted = query(receipts)
         originals = snapshot(platform)
         compare_scenario(originals, local, version)
-        latest(folder, accounts["PFC_DEMO_TECHNICIAN_PASSWORD"], originals)
+        web_measurements(folder, accounts["PFC_DEMO_TECHNICIAN_PASSWORD"], originals, postgres)
         assert "confirmed=120" in station("resend-run", "--simulation.id=" + first, credential=token)
         replayed = [(row[0], "ALREADY_STORED", "OPERATIONAL") for row in local]
         assert query(receipts) == accepted + replayed

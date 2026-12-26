@@ -48,6 +48,12 @@ original con el [escenario](../../station/auxiliary/src/main/resources/engine-sc
 consulta las dos últimas lecturas con una sesión de Servicio Técnico y
 comprueba la primera recepción antes y después del reenvío.
 
+Con el corte de las últimas lecturas recorre las tres páginas de 20 mediciones
+de cada variable por la API histórica. Contrasta los datos con los originales
+y comprueba una página fuera de rango y un chasis sin ceros iniciales. Entre
+dos páginas revoca el permiso de lectura del rol técnico en la base temporal
+de Gestión y exige un `403` con la misma sesión y el mismo corte.
+
 Los casos de diez minutos, ritmo real y ejecución continua se generan aparte.
 Se interrumpe la ejecución continua para recuperar su avance y se verifica
 que una parada explícita impida otra reanudación. El rechazo de configuración
