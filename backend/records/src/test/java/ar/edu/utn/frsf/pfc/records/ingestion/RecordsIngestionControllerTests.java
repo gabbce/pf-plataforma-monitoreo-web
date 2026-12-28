@@ -14,6 +14,9 @@ import ar.edu.utn.frsf.pfc.records.storage.DataRecord;
 import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads;
 import ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords;
 import ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.StorageClass;
+import ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore;
+import ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.Activity;
+import ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.Original;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,6 +49,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class RecordsIngestionControllerTests {
 
     private static final String PATH = "/integration/v1/records";
+    private static final String ACTIVITY_PATH = "/integration/v1/work-sessions/activity";
+    private static final String SESSION = "00000000-0000-4000-8000-000000000101";
     private static final String TOKEN = "a".repeat(64);
     private static final String INSTANCE = "000123";
     private static final String PRODUCER = "station-1";
@@ -72,6 +77,9 @@ class RecordsIngestionControllerTests {
 
     @MockitoBean
     private MeasurementReads measurements;
+
+    @MockitoBean
+    private WorkSessionStore sessions;
 
     @Test
     void requiresASingleValidBearerBeforeReadingTheBody() throws Exception {
@@ -288,6 +296,161 @@ class RecordsIngestionControllerTests {
         order.verify(storage).recognize(argThat(data -> data.recordId().equals("uncertain")));
         order.verify(measurements).confirmVisible(INSTANCE, "uncertain");
         verifyNoInteractions(catalog);
+    }
+
+    @Test
+    void authorizesOnceForMixedVersionsAndResolvesOnlyNewData() throws Exception {
+        allowSessions();
+        when(storage.recognize(any())).thenReturn(stored(StoredDataRecords.Status.ALREADY_STORED, StorageClass.REVIEW));
+        var event = Original.event(INSTANCE, "start", PRODUCER, 1, "station.session.started", OCCURRED_AT,
+                TimeValidity.VALID, SESSION, 3);
+        var data = Original.data(new DataRecord(2, INSTANCE, "new", PRODUCER, 2, RPM, "engine", OCCURRED_AT,
+                TimeValidity.VALID, "cfg-original", new DataRecord.Payload(new BigDecimal(PRECISE_VALUE), "rpm",
+                DataRecord.Quality.VALID)), SESSION, 3);
+        when(sessions.recognize(any())).thenReturn(stored(StoredDataRecords.Status.NOT_FOUND, null));
+        when(sessions.recognize(data)).thenReturn(stored(StoredDataRecords.Status.NOT_FOUND, null))
+                .thenReturn(stored(StoredDataRecords.Status.ALREADY_STORED, StorageClass.OPERATIONAL));
+        when(sessions.store(event, null)).thenReturn(stored(StoredDataRecords.Status.STORED, StorageClass.OPERATIONAL));
+        when(catalog.resolve(INSTANCE, RPM, TimeValidity.VALID, OCCURRED_AT)).thenReturn(resolved(RPM_CONTEXT));
+        when(sessions.store(data, RPM_CONTEXT))
+                .thenReturn(stored(StoredDataRecords.Status.STORED, StorageClass.OPERATIONAL));
+
+        var response = mvc.perform(request(batch(record("legacy"), event(), linked(), linked())))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(json.readTree(response.getContentAsString())).isEqualTo(json.readTree("""
+                {"results":[
+                  {"recordId":"legacy","status":"ALREADY_STORED","storageClass":"REVIEW"},
+                  {"recordId":"start","status":"ACCEPTED","storageClass":"OPERATIONAL"},
+                  {"recordId":"new","status":"ACCEPTED","storageClass":"OPERATIONAL"},
+                  {"recordId":"new","status":"ALREADY_STORED","storageClass":"OPERATIONAL"}
+                ]}
+                """));
+        verify(authorization).checkSessionProducer(INSTANCE, PRODUCER, TOKEN);
+        verify(measurements).prepare();
+        verify(catalog).resolve(INSTANCE, RPM, TimeValidity.VALID, OCCURRED_AT);
+        verifyNoMoreInteractions(authorization, measurements, catalog);
+    }
+
+    @Test
+    void keepsLegacyAuthorizationSeparateFromSessionProducerAuthorization() throws Exception {
+        allowContact();
+        when(authorization.checkSessionProducer(INSTANCE, PRODUCER, TOKEN)).thenReturn(Decision.DENIED);
+        when(storage.recognize(any())).thenReturn(stored(StoredDataRecords.Status.ALREADY_STORED, StorageClass.REVIEW));
+        mvc.perform(request(batch(event()))).andExpect(status().isForbidden());
+        var response = mvc.perform(request(batch(record("legacy"), linked())))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(json.readTree(response.getContentAsString())).isEqualTo(json.readTree("""
+                {"results":[
+                  {"recordId":"legacy","status":"ALREADY_STORED","storageClass":"REVIEW"},
+                  {"recordId":"new","status":"REJECTED","reason":"IDENTITY_OUT_OF_SCOPE"}
+                ]}
+                """));
+        when(authorization.checkSessionProducer(INSTANCE, PRODUCER, TOKEN)).thenReturn(Decision.UNAVAILABLE);
+        mvc.perform(request(batch(record("legacy"), linked()))).andExpect(status().isServiceUnavailable());
+        verify(storage).recognize(any());
+        verifyNoInteractions(sessions, catalog);
+    }
+
+    @Test
+    void distinguishesSessionConflictsAndReviewsEventsWithoutCatalog() throws Exception {
+        allowSessions();
+        when(sessions.recognize(any())).thenReturn(stored(StoredDataRecords.Status.CONFLICT, null))
+                .thenThrow(new IllegalStateException("unavailable"))
+                .thenReturn(stored(StoredDataRecords.Status.NOT_FOUND, null));
+        when(sessions.store(any(), eq(null))).thenReturn(stored(StoredDataRecords.Status.SESSION_CONFLICT, null))
+                .thenReturn(stored(StoredDataRecords.Status.STORED, StorageClass.REVIEW));
+        var review = event().replace("started", "ended").replace("\"VALID\"", "\"INVALID\"");
+        var response = mvc.perform(request(batch(linked(), linked(), event(), review)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(json.readTree(response.getContentAsString())).isEqualTo(json.readTree("""
+                {"results":[
+                  {"recordId":"new","status":"REJECTED","reason":"RECORD_ID_CONFLICT"},
+                  {"recordId":"new","status":"RETRY","reason":"STORAGE_UNAVAILABLE"},
+                  {"recordId":"start","status":"REJECTED","reason":"SESSION_CONFLICT"},
+                  {"recordId":"start","status":"ACCEPTED","storageClass":"REVIEW"}
+                ]}
+                """));
+        verify(sessions).store(Original.event(INSTANCE, "start", PRODUCER, 1, "station.session.ended", OCCURRED_AT,
+                TimeValidity.INVALID, SESSION, 3), null);
+        verifyNoInteractions(catalog, storage, measurements);
+    }
+
+    @Test
+    void rejectsMalformedSessionOriginalsIndividually() throws Exception {
+        allowSessions();
+        var malformed = batch(event().replace("{}", "{\"other\":true}"), event().replace("started", "paused"),
+                event().replace("\"payload\"", "\"subsystemId\":null,\"payload\""),
+                linked().replace(SESSION, "1-2-3-4-5"), linked().replace("\"sequence\":2", "\"sequence\":0"),
+                linked().replace("\"cfg-original\"", "null"), linked().replace(RPM, "other"),
+                linked().replace("Z\"", "+00:00\""));
+        var response = mvc.perform(request(malformed)).andExpect(status().isOk()).andReturn().getResponse();
+        var results = json.readTree(response.getContentAsString()).path("results");
+        assertThat(results.size()).isEqualTo(8);
+        for (var result : results) {
+            assertThat(result.path("status").stringValue()).isEqualTo("REJECTED");
+            assertThat(result.path("reason").stringValue()).isEqualTo("INVALID_RECORD");
+        }
+        verifyNoInteractions(catalog, sessions, storage, measurements);
+    }
+
+    @Test
+    void validatesActivityBeforeAuthorizingOrStoringIt() throws Exception {
+        mvc.perform(post(ACTIVITY_PATH)).andExpect(status().isUnauthorized());
+        mvc.perform(activity(" ".repeat(8193))).andExpect(status().isContentTooLarge());
+        for (var invalid : List.of(pulse() + "{}", pulse().replace(SESSION, "1-2-3-4-5"),
+                pulse().replace("\"sentAt\"", "\"other\":1,\"sentAt\""),
+                pulse().replace("\"sentAt\"", "\"sentAt\":null,\"sentAt\""),
+                pulse().replace("Z\"", "+01:00\""), pulse().replace(":3,", ":0,"),
+                pulse().replace(":5,", ":5.0,"), pulse().replace(":5,", ":9223372036854775808,"))) {
+            mvc.perform(activity(invalid)).andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(authorization, sessions, catalog, storage);
+    }
+
+    @Test
+    void confirmsActivityOnlyOnSuccessfulAuthorizedPublication() throws Exception {
+        when(authorization.checkSessionProducer(INSTANCE, PRODUCER, TOKEN))
+                .thenReturn(Decision.DENIED, Decision.UNAVAILABLE, Decision.ALLOWED);
+        mvc.perform(activity(pulse())).andExpect(status().isForbidden());
+        mvc.perform(activity(pulse())).andExpect(status().isServiceUnavailable());
+        verifyNoInteractions(sessions);
+        when(sessions.activity(eq(new Activity(INSTANCE, PRODUCER, SESSION, 3, 5, OCCURRED_AT)), any(Instant.class)))
+                .thenReturn(true, false).thenThrow(new IllegalStateException("storage unavailable"));
+        mvc.perform(activity(pulse())).andExpect(status().isNoContent())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+        mvc.perform(activity(pulse())).andExpect(status().isConflict());
+        mvc.perform(activity(pulse())).andExpect(status().isServiceUnavailable());
+        verifyNoInteractions(catalog, storage, measurements);
+    }
+
+    private static String pulse() {
+        return """
+                {"instanceId":"000123","producerId":"station-1","workSessionId":"%s",
+                 "sessionSequence":3,"activitySequence":5,"sentAt":"%s"}
+                """.formatted(SESSION, OCCURRED_AT);
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder activity(String body) {
+        return post(ACTIVITY_PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    private static String linked() {
+        return record("new").replace("\"schemaVersion\":1",
+                "\"schemaVersion\":2,\"workSessionId\":\"" + SESSION + "\",\"sessionSequence\":3")
+                .replace("\"sequence\":1", "\"sequence\":2");
+    }
+
+    private static String event() {
+        return """
+                {"schemaVersion":2,"recordId":"start","instanceId":"000123","producerId":"station-1",
+                 "sequence":1,"kind":"EVENT","definitionId":"station.session.started","workSessionId":"%s",
+                 "sessionSequence":3,"occurredAt":"%s","timeValidity":"VALID","payload":{}}
+                """.formatted(SESSION, OCCURRED_AT);
+    }
+
+    private void allowSessions() {
+        when(authorization.checkSessionProducer(INSTANCE, PRODUCER, TOKEN)).thenReturn(Decision.ALLOWED);
     }
 
     private void allowContact() {

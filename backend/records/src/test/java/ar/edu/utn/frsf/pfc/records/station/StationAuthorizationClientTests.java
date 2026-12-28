@@ -137,6 +137,32 @@ class StationAuthorizationClientTests {
     }
 
     @Test
+    void verifiesTheSessionProducerOnEverySubmissionWithTheRecordsWriteScope() {
+        var request = new AtomicReference<JsonNode>();
+        var bearer = new AtomicReference<String>();
+        var status = new AtomicInteger(204);
+        management.createContext(CHECK_PATH + "-session-producer", exchange -> {
+            try (exchange) {
+                request.set(JSON.readTree(exchange.getRequestBody()));
+                bearer.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.sendResponseHeaders(status.get(), -1);
+            }
+        });
+        client = newClient(managementUrl(), SERVICE_TOKEN);
+        assertThat(client.checkSessionProducer(INSTANCE_ID, PRODUCER_ID, STATION_TOKEN)).isEqualTo(ALLOWED);
+        assertThat(bearer.get()).isEqualTo("Bearer " + SERVICE_TOKEN);
+        assertThat(request.get()).isEqualTo(JSON.createObjectNode()
+                .put("instanceId", INSTANCE_ID).put("producerId", PRODUCER_ID)
+                .put("operation", "RECORDS_WRITE").put("stationToken", STATION_TOKEN));
+        status.set(403);
+        assertThat(client.checkSessionProducer(INSTANCE_ID, PRODUCER_ID, STATION_TOKEN)).isEqualTo(DENIED);
+        status.set(503);
+        assertThat(client.checkSessionProducer(INSTANCE_ID, PRODUCER_ID, STATION_TOKEN)).isEqualTo(UNAVAILABLE);
+        assertThat(client.checkSessionProducer("x".repeat(4096), PRODUCER_ID, STATION_TOKEN))
+                .isEqualTo(StationAuthorizationClient.Decision.INVALID_SCOPE);
+    }
+
+    @Test
     void distinguishesAnOversizedContactScopeWithoutSendingItToManagement() {
         var calls = new AtomicInteger();
         management.createContext(CONTACT_PATH, exchange -> {

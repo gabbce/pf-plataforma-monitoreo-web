@@ -61,6 +61,44 @@ public class StationCredentials {
     }
 
     @Transactional
+    public Outcome assignSessionProducer(String instanceId, String producerId) {
+        requireIdentity(instanceId, producerId);
+        var credential = lockCredential(instanceId, producerId)
+                .orElseThrow(() -> new Rejected("Unknown Station credential"));
+        if (isSessionProducer(instanceId, producerId)) {
+            return Outcome.ALREADY_EXISTS;
+        }
+        if (credential.revoked() || !operationsFor(credential.id()).contains(StationOperation.RECORDS_WRITE)) {
+            throw new Rejected("An active RECORDS_WRITE grant is required");
+        }
+        int inserted = jdbc.sql("""
+                INSERT INTO station_session_producer (instance_id, producer_id) VALUES (:instance, :producer)
+                ON CONFLICT (instance_id) DO NOTHING
+                """).param("instance", instanceId).param("producer", producerId).update();
+        if (inserted == 0) {
+            throw new Rejected("Conflicting Station session producer");
+        }
+        jdbc.sql("""
+                INSERT INTO audit_record (actor_type, actor_reference, action, element_type, element_id, occurred_at)
+                VALUES ('SISTEMA', 'p1-assign-session-producer', 'CREATE', 'station_session_producer',
+                        :instance, statement_timestamp())
+                """).param("instance", instanceId).update();
+        return Outcome.CREATED;
+    }
+
+    private boolean isSessionProducer(String instanceId, String producerId) {
+        return jdbc.sql("""
+                SELECT 1 FROM station_session_producer WHERE instance_id = :instance AND producer_id = :producer
+                """).param("instance", instanceId).param("producer", producerId).query(Integer.class).optional().isPresent();
+    }
+
+    @Transactional
+    public boolean authorizeSessionProducerAndRecordContact(String instanceId, String producerId, byte[] token) {
+        return isIdentity(instanceId) && isIdentity(producerId) && isSessionProducer(instanceId, producerId)
+                && authorizeAndRecordContact(instanceId, producerId, token);
+    }
+
+    @Transactional
     public Outcome revoke(String instanceId, String producerId) {
         requireIdentity(instanceId, producerId);
         var existing = lockCredential(instanceId, producerId)

@@ -13,6 +13,7 @@ import com.mongodb.WriteConcern;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.UpdateResult;
 
 import org.bson.Document;
@@ -49,6 +50,7 @@ public final class MeasurementReads {
 
     private final MongoCollection<Document> originals;
     private final MongoCollection<Document> stateCollection;
+    private final MongoCollection<Document> activity;
     private final Clock clock;
     private boolean prepared;
 
@@ -66,11 +68,12 @@ public final class MeasurementReads {
                 .withTimeout(timeoutMillis, TimeUnit.MILLISECONDS);
         this.originals = durable.getCollection(StoredDataRecords.COLLECTION);
         this.stateCollection = durable.getCollection(STATE_COLLECTION);
+        this.activity = durable.getCollection(WorkSessionStore.ACTIVITY);
         this.clock = clock;
     }
 
-    // This monitor is the publication boundary for the single Records process in P1.
-    // Original insertions happen outside it and cannot become queryable on their own.
+    // In P1 one Records process orders cuts, publication and session writes on this monitor.
+    // Legacy DATA can be inserted independently, but are invisible until publication.
     public synchronized void prepare() {
         if (prepared) {
             return;
@@ -113,7 +116,7 @@ public final class MeasurementReads {
         return readAt(chassis, asOf);
     }
 
-    private synchronized Instant issueCut() {
+    synchronized Instant issueCut() {
         prepare();
         var state = recover();
         var cut = micros(clock.instant());
@@ -126,7 +129,7 @@ public final class MeasurementReads {
         return instant(cut);
     }
 
-    private synchronized void checkCut(Instant asOf) {
+    synchronized void checkCut(Instant asOf) {
         prepare();
         var state = recover();
         if (micros(asOf) > state.floorMicros() || asOf.isAfter(clock.instant())) {
@@ -204,12 +207,58 @@ public final class MeasurementReads {
         var receivedAt = ceilingMicros(Instant.parse(original.getString("receivedAt")));
         var position = Math.max(Math.incrementExact(state.floorMicros()),
                 Math.max(micros(clock.instant()), receivedAt));
-        var reservation = new Pending(original.getObjectId("_id"), position);
+        var reservation = new Pending(original.getObjectId("_id"), position, null, false);
         return complete(save(state, position, reservation, state.legacyComplete()));
+    }
+
+    // Fence any timed-out write before inspecting the session's identity, bounds or activity.
+    // The caller holds this monitor through validation and the durable reservation.
+    State reconcileSessions() {
+        if (!Thread.holdsLock(this)) {
+            throw new IllegalStateException("Session writes require the publication lock");
+        }
+        prepare();
+        return recover();
+    }
+
+    void publishSession(State validated, Document document, boolean pulse) {
+        if (!Thread.holdsLock(this)) {
+            throw new IllegalStateException("Session writes require the publication lock");
+        }
+        // Reserve against the revision seen before validation. Never adopt a different
+        // writer's revision without checking identity, bounds and activity again.
+        var received = ceilingMicros(Instant.parse(document.getString("receivedAt")));
+        long position = Math.max(Math.incrementExact(validated.floorMicros()), Math.max(micros(clock.instant()), received));
+        document.append("receivedAtMicros", received);
+        if (pulse || OPERATIONAL.equals(document.getString("storageClass"))) {
+            document.append("visibleAtMicros", position);
+        }
+        var pending = new Pending(new ObjectId(), position, document, pulse);
+        complete(save(validated, position, pending, validated.legacyComplete()));
+    }
+
+    private void materialize(Pending pending) {
+        var staged = pending.staged();
+        var target = pending.pulse() ? activity : originals;
+        // A concurrent v1 insert can win the same recordId. In that case fence that
+        // winner without modifying its content. The caller recognizes the conflict.
+        var key = pending.pulse() ? eq("_id", pending.originalId())
+                : and(eq("instanceId", staged.getString("instanceId")), eq("recordId", staged.getString("recordId")));
+        var insert = new Document(staged).append("_id", pending.originalId());
+        var write = new Document("$setOnInsert", insert)
+                .append("$set", new Document("durabilityFence", new ObjectId()));
+        var result = target.updateOne(key, write, new UpdateOptions().upsert(true));
+        if (!result.wasAcknowledged() || result.getUpsertedId() == null && result.getModifiedCount() != 1) {
+            throw unavailable();
+        }
     }
 
     private State complete(State state) {
         var pending = state.pending();
+        if (pending.staged() != null) {
+            materialize(pending);
+            return save(state, state.floorMicros(), null, state.legacyComplete());
+        }
         var original = originals.find(and(eq("_id", pending.originalId()), eq("storageClass", OPERATIONAL))).first();
         if (original == null) {
             throw unavailable();
@@ -247,7 +296,7 @@ public final class MeasurementReads {
         return new IllegalStateException("Measurement visibility could not be confirmed");
     }
 
-    private static long micros(Instant instant) {
+    static long micros(Instant instant) {
         return Math.addExact(Math.multiplyExact(instant.getEpochSecond(), MICROS_PER_SECOND), instant.getNano() / 1000);
     }
 
@@ -273,7 +322,7 @@ public final class MeasurementReads {
                         original.getString("appliedConfigVersion")));
     }
 
-    private record State(ObjectId revision, long floorMicros, Pending pending, boolean legacyComplete) {
+    record State(ObjectId revision, long floorMicros, Pending pending, boolean legacyComplete) {
         private Document document() {
             return new Document("_id", STATE_ID).append("revision", revision).append("floorMicros", floorMicros)
                     .append("pending", pending == null ? null : pending.document()).append("legacyComplete", legacyComplete);
@@ -285,13 +334,15 @@ public final class MeasurementReads {
         }
     }
 
-    private record Pending(ObjectId originalId, long position) {
+    private record Pending(ObjectId originalId, long position, Document staged, boolean pulse) {
         private Document document() {
-            return new Document("originalId", originalId).append("position", position);
+            var value = new Document("originalId", originalId).append("position", position);
+            return staged == null ? value : value.append("staged", staged).append("pulse", pulse);
         }
 
         private static Pending read(Document pending) {
-            return pending == null ? null : new Pending(pending.getObjectId("originalId"), pending.getLong("position"));
+            return pending == null ? null : new Pending(pending.getObjectId("originalId"), pending.getLong("position"),
+                    pending.get("staged", Document.class), pending.getBoolean("pulse", false));
         }
     }
 

@@ -10,10 +10,12 @@ import subprocess
 import tempfile
 import time
 from contextlib import ExitStack, closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlencode
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "2026-01-15T12:00:00Z"
@@ -53,6 +55,7 @@ def project(stack, folder, name, suffix, subnets):
     else:
         config = {"services": {"auxiliary": {"environment": {
             "STATION_INSTANCE_ID": CHASSIS, "STATION_PRODUCER_ID": PRODUCER,
+            "STATION_SESSIONS_ENABLED": "false",
             "STATION_PLATFORM_URL": f"http://host.docker.internal:{PORT}",
             "STATION_REQUEST_TIMEOUT": "45s"}}}}
     networks = ["default", "ingress", "management-db", "records-db"] if name == "platform" else ["default"]
@@ -69,14 +72,97 @@ def project(stack, folder, name, suffix, subnets):
     return command
 
 
-def snapshot(platform):
+def mongo(platform, expression):
     script = """
         const db = new Mongo("mongodb://localhost").getDB("records");
         db.getSiblingDB("admin").auth("root", require("fs").readFileSync("/run/secrets/mongo_password","utf8"));
-        print(EJSON.stringify(db.operational_records.find({}, {_id:0, original:1, receivedAt:1, storageClass:1})
-            .sort({"original.sequence":1}).toArray(), {relaxed:true}));
     """
+    script += "print(EJSON.stringify(" + expression + ", {relaxed:true}));"
     return json.loads(run(*platform, "exec", "-T", "mongodb", "mongosh", "--nodb", "--quiet", "--eval", script))
+
+
+def snapshot(platform):
+    return mongo(platform, """db.operational_records.find({},
+        {_id:0, original:1, receivedAt:1, visibleAtMicros:1, storageClass:1})
+        .sort({"original.sequence":1}).toArray()""")
+
+
+def post(path, credential, body, expected):
+    with closing(HTTPConnection("localhost", PORT, timeout=20)) as connection:
+        connection.request("POST", "/integration/v1/" + path, json.dumps(body), {
+            "Content-Type": "application/json", "Authorization": "Bearer " + credential.read_text()})
+        response = connection.getresponse()
+        assert response.status == expected, (path, response.status, expected)
+        data = response.read()
+        return json.loads(data) if data else None
+
+
+def pulse(session, ordinal, sequence, producer=PRODUCER):
+    return {"instanceId": CHASSIS, "producerId": producer, "workSessionId": session,
+            "sessionSequence": ordinal, "activitySequence": sequence,
+            "sentAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+
+
+def check_sessions(platform, station, token, originals, version, legacy_count):
+    start = station("power-on", "--simulation.at=" + BASE)
+    session = re.search(r"power=ON workSessionId=(\S+) sessionSequence=1 ", start)[1]
+    output = station("simulate", "--simulation.base=" + BASE, "--simulation.duration=PT1M")
+    run_id = re.search(r"runId=(\S+)", output)[1]
+    assert "records=2" in output
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        state = mongo(platform, """({
+            count:db.operational_records.countDocuments({}),
+            pulses:db.work_session_activity.find().sort({activitySequence:1}).toArray()
+        })""")
+        if state["count"] == legacy_count + 3 and len(state["pulses"]) >= 2:
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("Automatic session delivery or periodic activity missing")
+    previous = 0
+    for evidence in state["pulses"]:
+        assert evidence["instanceId"] == CHASSIS and evidence["producerId"] == PRODUCER
+        assert evidence["workSessionId"] == session and evidence["sessionSequence"] == 1
+        assert evidence["activitySequence"] > previous
+        assert evidence["sentAt"] and evidence["receivedAt"] and evidence["visibleAtMicros"] and evidence["expiresAt"]
+        previous = evidence["activitySequence"]
+    station("power-off", "--simulation.at=2026-01-15T12:01:00Z", credential=token)
+    stored = snapshot(platform)
+    assert stored[:len(originals)] == originals
+    assert all(row["original"]["schemaVersion"] == 1 and "workSessionId" not in row["original"]
+               for row in stored[:legacy_count])
+    cycle = stored[legacy_count:]
+    expected = [("EVENT", "station.session.started"), ("DATA", "engine.rpm"),
+                ("DATA", "engine.coolant_temperature"), ("EVENT", "station.session.ended")]
+    for row, (kind, definition) in zip(cycle, expected, strict=True):
+        record = row["original"]
+        assert row["storageClass"] == "OPERATIONAL" and row["receivedAt"] and row["visibleAtMicros"]
+        assert record["schemaVersion"] == 2 and record["workSessionId"] == session and record["sessionSequence"] == 1
+        assert record["kind"] == kind and record["definitionId"] == definition
+        if kind == "DATA":
+            assert record["appliedConfigVersion"] == version
+        else:
+            assert record["payload"] == {} and "appliedConfigVersion" not in record
+    post("work-sessions/activity", token, pulse(session, 1, previous + 100), 409)
+    assert snapshot(platform) == stored
+    return run_id, stored
+
+
+def check_legacy_producer(platform, other, stored):
+    # The second credential has ordinary record access, but no session assignment.
+    foreign = dict(stored[-4]["original"], producerId="other-station", recordId=str(uuid4()),
+                   workSessionId=str(uuid4()), sequence=2)
+    post("records", other, {"records": [foreign]}, 403)
+    post("work-sessions/activity", other, pulse(foreign["workSessionId"], 1, 1, "other-station"), 403)
+    legacy = dict(stored[0]["original"], producerId="other-station", recordId=str(uuid4()))
+    legacy["payload"] = dict(legacy["payload"], value=int(Decimal(legacy["payload"]["value"])))
+    accepted, denied = post("records", other, {"records": [legacy, foreign]}, 200)["results"]
+    assert accepted["recordId"] == legacy["recordId"] and accepted["status"] == "ACCEPTED"
+    assert denied["recordId"] == foreign["recordId"] and denied["status"] == "REJECTED"
+    assert denied["reason"] == "IDENTITY_OUT_OF_SCOPE"
+    ids = mongo(platform, 'db.operational_records.distinct("recordId", {"original.producerId":"other-station"})')
+    assert ids == [legacy["recordId"]]
 
 
 def web_measurements(folder, password, originals, postgres):
@@ -301,6 +387,34 @@ def main():
         assert "state=STOPPED" in stopped
         run(*auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
         assert stopped in station("simulation-status", "--simulation.id=" + active[1])
+        print("Checking assigned producer, session delivery and activity", flush=True)
+        run(*management, "management", "assign-session-producer", CHASSIS, PRODUCER)
+        legacy_count = query("SELECT count(*) FROM operational_record")[0][0]
+        cycles = folder / "cycles.json"
+        cycles.write_text(json.dumps({"services": {"auxiliary": {"environment": {
+            "STATION_SESSIONS_ENABLED": "true", "STATION_SESSIONS_ACTIVITY_INTERVAL": "2s",
+            "STATION_SESSIONS_SHUTDOWN_TIMEOUT": "30s"}}}}))
+        auxiliary.extend(["-f", str(cycles)])
+        sync.extend(["-f", str(cycles)])
+        start_sync()
+        run_id, stored = check_sessions(platform, station, token, originals, version, legacy_count)
+        # Keep the next cycle powered, with only the manual sender writing the database.
+        run(*auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
+        next_start = station("power-on", "--simulation.at=2026-01-15T12:02:00Z")
+        session = re.search(r"power=ON workSessionId=(\S+) sessionSequence=2 ", next_start)[1]
+        assert session != stored[-1]["original"]["workSessionId"]
+        assert "confirmed=1" in station("send-pending", credential=token)
+        assert "confirmed=2" in station("resend-run", "--simulation.id=" + run_id, credential=token)
+        delivered = query(receipts)
+        assert delivered[:len(accepted + replayed)] == accepted + replayed
+        assert delivered[-2:] == [(item["original"]["recordId"], "ALREADY_STORED", "OPERATIONAL")
+                                  for item in stored[-3:-1]]
+        final = snapshot(platform)
+        assert final[:-1] == stored
+        latest = final[-1]["original"]
+        assert latest["workSessionId"] == session and latest["sessionSequence"] == 2
+        assert latest["definitionId"] == "station.session.started"
+        station("simulate", "--simulation.base=2026-01-15T12:02:00Z", "--simulation.duration=PT1S")
         print("Checking rejected configuration and revoked credential", flush=True)
         postgres("""INSERT INTO management.parameter_assignment
                     (type_id, parameter_key, instance_id, interval_seconds, valid_from)
@@ -310,8 +424,11 @@ def main():
         assert f"appliedConfigVersion={version} pendingReports=0" in station("configuration-status")
         run(*management, "management", "revoke-station", CHASSIS, PRODUCER)
         assert "HTTP 403" in station("send-pending", credential=token, failure=True)
-        assert snapshot(platform) == originals
-        assert query(receipts) == accepted + replayed
+        assert "HTTP 403" in station("resend-run", "--simulation.id=" + first, credential=token, failure=True)
+        post("work-sessions/activity", token, pulse(session, 2, 100), 403)
+        assert snapshot(platform) == final
+        assert query(receipts) == delivered
+        check_legacy_producer(platform, other, stored)
     print("Compose acceptance passed")
 
 

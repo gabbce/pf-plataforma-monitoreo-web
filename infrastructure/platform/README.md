@@ -28,7 +28,8 @@ comparten con MongoDB la red privada `records-db`.
 NGINX sirve el frontend y reenvía `/api` y `/integration` a Spring Cloud
 Gateway. Gateway conserva el método, la ruta y los parámetros. Las rutas web
 de ingreso, listado y detalle de máquinas llegan a Gestión. Registros recibe
-DATA en `POST /integration/v1/records` y atiende las consultas de últimas lecturas e histórico.
+DATA y eventos de ciclo en `POST /integration/v1/records`, recibe las señales
+de actividad y atiende las consultas de últimas lecturas e histórico.
 Gateway dirige a Gestión las rutas
 `GET /integration/v1/configuration` y `POST /integration/v1/configuration-results`.
 Las sondas Actuator de los servicios son internas.
@@ -382,8 +383,12 @@ el contexto inexistente de los fallos de comunicación o de servicio.
 
 `provision-records` comprueba o prepara la cuenta `records_app`, el índice
 único por `(instanceId, recordId)` y el índice de ocurrencias para las últimas
-lecturas. La cuenta puede leer, insertar y actualizar los originales y los
-metadatos de visibilidad. Conserva los secretos al arrancar de nuevo con los
+lecturas. Los índices de sesiones permiten buscar por identidad, orden de
+ciclo, secuencia de productor, definición y ocurrencia. La colección
+`work_session_activity` exige una secuencia de actividad única por Instancia
+y UUID de ciclo. La cuenta puede leer, insertar y actualizar los originales,
+los metadatos de visibilidad y la actividad. El aprovisionamiento amplía
+solo los roles anteriores reconocidos y conserva las credenciales de los
 volúmenes existentes. El proceso se
 detiene si encuentra un rol, una contraseña o un índice incompatibles.
 
@@ -399,7 +404,66 @@ permanecen intactos. Si falla esa confirmación, el resultado interno
 queda disponible para reintentar. El límite por operación de MongoDB
 es de 5 segundos y se configura con `pfc.records.storage-operation-timeout-ms`.
 
-## Recepción de DATA
+## Sesiones de trabajo
+
+Actualizar Gestión, Registros, el aprovisionamiento de MongoDB y Gateway
+antes de activar v2 en Station. Mantener un único proceso de Registros en P1.
+Respaldar las bases existentes antes de migrar y evitar escritores de
+versiones distintas durante la actualización. La migración V7 de Gestión
+crea la relación de productor único por Instancia. Las credenciales
+anteriores conservan el acceso v1 y requieren una designación explícita
+para emitir v2. Con una credencial vigente con `RECORDS_WRITE`, ejecutar
+desde la raíz, ajustando el chasis y el productor de ejemplo.
+
+```sh
+docker compose -f infrastructure/platform/compose.yaml run --rm --no-deps management assign-session-producer 000123 station-01
+```
+
+Repetir la misma designación es idempotente. La revocación impide nuevos
+envíos y conserva la identidad histórica. El comando rechaza el reemplazo
+por otro productor. Resolver la continuidad de los contadores antes de
+cambiar de productor o recuperar un dispositivo que perdió su estado.
+Seguir la [operación del auxiliar](../auxiliary/README.md#ciclos-de-alimentación-y-sesiones-de-trabajo)
+para habilitar el envío y simular encendidos y apagados.
+
+Para los originales v2 y `POST /integration/v1/work-sessions/activity`,
+Registros comprueba la autorización y la designación mediante
+`POST /internal/v1/station-authorizations/check-session-producer`.
+En un lote mixto, un productor con permiso ordinario puede enviar v1.
+Sus elementos v2 se rechazan individualmente si carece de designación.
+El contacto técnico general se distingue de la actividad de sesión.
+
+La señal requiere el inicio operativo del último ciclo, sin cierre, y una
+secuencia creciente. El servidor responde `204` tras guardar la evidencia,
+`409` si resulta incompatible, repetida o fuera de vigencia y `503` ante
+indisponibilidad. Station genera una señal nueva al recuperar el enlace.
+Las duraciones de prueba se configuran en el entorno de Compose.
+
+| Variable | Valor inicial | Uso |
+| --- | --- | --- |
+| `PFC_SESSIONS_INACTIVITY` | `PT60M` | Plazo desde la recepción de la última señal válida |
+| `PFC_SESSIONS_ACTIVITY_MAX_AGE` | `PT1M` | Antigüedad máxima a la recepción |
+| `PFC_SESSIONS_CLOCK_SKEW` | `PT10S` | Adelanto máximo del reloj de Station |
+| `STATION_SESSIONS_ACTIVITY_INTERVAL` | `PT5M` | Cadencia prevista en ambos proyectos |
+
+Usar el mismo intervalo al desplegar ambos proyectos. Registros exige que
+la suma de cadencia, antigüedad máxima y adelanto sea menor que el plazo
+de inactividad. Cada señal conserva su vencimiento según la política que
+regía al recibirla. Las tolerancias son parámetros del prototipo.
+
+En MongoDB independiente, la reserva de publicación usa la revisión de
+visibilidad previa a la validación. Guarda la intención en el journal,
+materializa una única vez el original o la señal y libera la reserva.
+Tras una interrupción, Registros recupera la reserva antes de validar un
+nuevo envío v2 o emitir un corte. Los pendientes v1 siguen siendo legibles.
+Los cortes anteriores conservan su vista ante llegadas tardías.
+
+La [proyección interna](../../docs/contratos/sesiones/README.md#reconciliación-al-corte)
+deriva el estado y la procedencia del cierre de los originales visibles.
+Conserva los datos v1 y los originales en revisión fuera de las sesiones.
+La API web por sesión corresponde a #50.
+
+## Recepción de DATA y eventos de ciclo
 
 Station envía un objeto JSON con el arreglo `records` a
 `POST /integration/v1/records` usando su credencial `Authorization: Bearer`.

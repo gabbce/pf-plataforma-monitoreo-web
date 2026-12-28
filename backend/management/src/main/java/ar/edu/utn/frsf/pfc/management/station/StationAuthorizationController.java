@@ -2,6 +2,7 @@ package ar.edu.utn.frsf.pfc.management.station;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Predicate;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -22,6 +23,7 @@ class StationAuthorizationController {
 
     static final String PATH = "/internal/v1/station-authorizations/check";
     static final String CONTACT_PATH = "/internal/v1/station-authorizations/check-and-record-contact";
+    static final String SESSION_PATH = "/internal/v1/station-authorizations/check-session-producer";
 
     private static final int MAX_BODY_BYTES = 4096;
     private static final Logger LOG = LoggerFactory.getLogger(StationAuthorizationController.class);
@@ -37,15 +39,23 @@ class StationAuthorizationController {
 
     @PostMapping(PATH)
     ResponseEntity<Void> check(HttpServletRequest request) {
-        return check(request, false);
+        return check(request, input -> credentials.authorizes(input.instanceId, input.producerId, input.operation,
+                input.stationToken));
     }
 
     @PostMapping(CONTACT_PATH)
     ResponseEntity<Void> checkAndRecordContact(HttpServletRequest request) {
-        return check(request, true);
+        return check(request, input -> credentials.authorizeAndRecordContact(input.instanceId, input.producerId,
+                input.stationToken));
     }
 
-    private ResponseEntity<Void> check(HttpServletRequest request, boolean recordContact) {
+    @PostMapping(SESSION_PATH)
+    ResponseEntity<Void> checkSessionProducer(HttpServletRequest request) {
+        return check(request, input -> credentials.authorizeSessionProducerAndRecordContact(input.instanceId,
+                input.producerId, input.stationToken));
+    }
+
+    private ResponseEntity<Void> check(HttpServletRequest request, Predicate<Check> authorize) {
         if (request.getContentLengthLong() > MAX_BODY_BYTES) {
             return ResponseEntity.badRequest().build();
         }
@@ -57,10 +67,7 @@ class StationAuthorizationController {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
         try {
-            boolean authorized = recordContact
-                    ? credentials.authorizeAndRecordContact(check.instanceId, check.producerId, check.stationToken)
-                    : credentials.authorizes(check.instanceId, check.producerId, check.operation, check.stationToken);
-            if (authorized) {
+            if (authorize.test(check)) {
                 return ResponseEntity.noContent().build();
             }
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();

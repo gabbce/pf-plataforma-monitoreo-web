@@ -58,7 +58,7 @@ class StationConfigurationIT {
     @BeforeEach
     void prepare() {
         jdbc.sql("""
-                TRUNCATE station_credential_operation, station_credential, configuration_result,
+                TRUNCATE station_session_producer, station_credential_operation, station_credential, configuration_result,
                     configuration_version, parameter_assignment, parameter_definition
                 """).update();
         POSTGRES.bean(DemoFixtureLoader.class).load();

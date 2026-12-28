@@ -78,7 +78,7 @@ public final class StoredDataRecords {
         }
     }
 
-    private Result recognize(Bson key, Document original) {
+    Result recognize(Bson key, Document original) {
         try {
             var stored = records.find(key).projection(Projections.include("original", "receivedAt", "storageClass"))
                     .first();
@@ -111,7 +111,7 @@ public final class StoredDataRecords {
         return and(eq("instanceId", record.instanceId()), eq("recordId", record.recordId()));
     }
 
-    private static Document original(DataRecord record) {
+    static Document original(DataRecord record) {
         var payload = record.payload();
         // Store precision without the rounding of BSON Date or a fixed-width numeric type.
         var values = new Document("value", payload.value() == null ? null : payload.value().toString())
@@ -141,13 +141,13 @@ public final class StoredDataRecords {
                         .equals(incoming);
     }
 
-    private static Document snapshot(Context context) {
+    static Document snapshot(Context context) {
         return new Document("typeId", context.typeId()).append("definitionId", context.definitionId())
                 .append("subsystemId", context.subsystemId()).append("valueType", context.valueType())
                 .append("unit", context.unit()).append("sourceId", context.sourceId());
     }
 
-    private static StorageClass storageClass(DataRecord record, Context context) {
+    static StorageClass storageClass(DataRecord record, Context context) {
         var operational = record.timeValidity() == TimeValidity.VALID;
         if (!record.definitionId().equals(context.definitionId())
                 || !Objects.equals(record.subsystemId(), context.subsystemId())
@@ -160,7 +160,7 @@ public final class StoredDataRecords {
     }
 
     public enum Status {
-        STORED, ALREADY_STORED, CONFLICT, NOT_FOUND, RETRY
+        STORED, ALREADY_STORED, CONFLICT, SESSION_CONFLICT, NOT_FOUND, RETRY
     }
 
     public enum StorageClass {
@@ -168,7 +168,7 @@ public final class StoredDataRecords {
     }
 
     public record Result(Status status, StorageClass storageClass, Instant receivedAt) {
-        private static Result of(Status status) {
+        static Result of(Status status) {
             return new Result(status, null, null);
         }
     }

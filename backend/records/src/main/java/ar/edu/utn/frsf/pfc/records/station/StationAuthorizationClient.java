@@ -13,9 +13,10 @@ public final class StationAuthorizationClient {
 
     private static final String CHECK_PATH = "/internal/v1/station-authorizations/check";
     private static final String CONTACT_PATH = "/internal/v1/station-authorizations/check-and-record-contact";
+    private static final String SESSION_PATH = "/internal/v1/station-authorizations/check-session-producer";
     private static final String OPERATION = "RECORDS_WRITE";
     // Size accepted by the private StationAuthorizationController in Management.
-    private static final int MAX_CONTACT_BODY_BYTES = 4096;
+    private static final int MAX_CHECK_BODY_BYTES = 4096;
 
     private final JsonMapper json;
     private final ManagementInternalHttp http;
@@ -33,11 +34,15 @@ public final class StationAuthorizationClient {
         return check(CONTACT_PATH, instanceId, producerId, stationToken);
     }
 
+    public Decision checkSessionProducer(String instanceId, String producerId, String stationToken) {
+        return check(SESSION_PATH, instanceId, producerId, stationToken);
+    }
+
     private Decision check(String path, String instanceId, String producerId, String stationToken) {
         try {
             var payload = new CheckRequest(instanceId, producerId, OPERATION, stationToken);
             var bodyBytes = json.writeValueAsBytes(payload);
-            if (path.equals(CONTACT_PATH) && bodyBytes.length > MAX_CONTACT_BODY_BYTES) {
+            if (!path.equals(CHECK_PATH) && bodyBytes.length > MAX_CHECK_BODY_BYTES) {
                 return Decision.INVALID_SCOPE;
             }
             var response = http.post(path, bodyBytes, HttpResponse.BodyHandlers.ofInputStream());

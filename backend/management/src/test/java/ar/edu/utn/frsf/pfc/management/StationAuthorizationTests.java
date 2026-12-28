@@ -57,11 +57,13 @@ class StationAuthorizationTests {
     @Test
     void protectsTheContactEndpointAndRejectsInvalidBodiesWithoutAccessingCredentials() throws Exception {
         var malformed = HttpRequest.BodyPublishers.ofString("{");
-        assertResponse(post(CONTACT_PATH, malformed, JSON_TYPE), 401);
-        assertResponse(post(CONTACT_PATH, malformed, JSON_TYPE, BEARER), 400);
         var wrongOperation = HttpRequest.BodyPublishers.ofString(
                 VALID_REQUEST.replace("RECORDS_WRITE", "CONFIGURATION_READ"));
-        assertResponse(post(CONTACT_PATH, wrongOperation, JSON_TYPE, BEARER), 403);
+        for (var path : List.of(CONTACT_PATH, "/internal/v1/station-authorizations/check-session-producer")) {
+            assertResponse(post(path, malformed, JSON_TYPE), 401);
+            assertResponse(post(path, malformed, JSON_TYPE, BEARER), 400);
+            assertResponse(post(path, wrongOperation, JSON_TYPE, BEARER), 403);
+        }
         verifyNoInteractions(credentials);
     }
 

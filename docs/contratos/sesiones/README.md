@@ -3,11 +3,11 @@
 [Contrato de P1-06.3](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/47)
 para Station y emulador. El auxiliar implementa la [operación local por
 ciclos](../../../infrastructure/auxiliary/README.md#ciclos-de-alimentación-y-sesiones-de-trabajo)
-de #48. La ingesta y reconciliación corresponden a #49 y la consulta
-autorizada a #50. La versión actual de la ingesta
-solo acepta DATA v1. Habilitar la recepción v2 antes de activar su emisión
-contra un entorno compartido. Mantener la lectura y el reenvío de v1 sin
-modificar originales ni asociarlos por fecha.
+de #48. La [ingesta y reconciliación](../../../infrastructure/platform/README.md#sesiones-de-trabajo)
+de #49 admite DATA v1 y v2, eventos de ciclo y actividad. Designar el
+productor en Gestión antes de activar v2 en Station. Los originales v1
+conservan su formato y se reenvían sin asociarlos por fecha. La consulta
+web autorizada por sesión queda para #50.
 
 ## Identidad y recuperación
 

@@ -2,7 +2,7 @@ package ar.edu.utn.frsf.pfc.records.ingestion;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -47,6 +48,22 @@ class RecordsIngestionController {
 
     @PostMapping("/integration/v1/records")
     ResponseEntity<RecordsIngestion.Results> receive(HttpServletRequest request) {
+        return handle(request, this::batch);
+    }
+
+    @PostMapping("/integration/v1/work-sessions/activity")
+    ResponseEntity<Void> activity(HttpServletRequest request) {
+        return handle(request, (body, token) -> empty(switch (ingestion.activity(body, token)) {
+            case ACCEPTED -> HttpStatus.NO_CONTENT;
+            case MALFORMED -> HttpStatus.BAD_REQUEST;
+            case DENIED -> HttpStatus.FORBIDDEN;
+            case CONFLICT -> HttpStatus.CONFLICT;
+            case UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+        }));
+    }
+
+    private <T> ResponseEntity<T> handle(HttpServletRequest request,
+            BiFunction<JsonNode, String, ResponseEntity<T>> action) {
         var stationToken = stationToken(request);
         if (stationToken == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).cacheControl(CacheControl.noStore())
@@ -58,34 +75,38 @@ class RecordsIngestionController {
         if (request.getContentLengthLong() > maxBodyBytes) {
             return empty(HttpStatus.CONTENT_TOO_LARGE);
         }
-        List<RecordsIngestion.Submission> batch;
+        JsonNode envelope;
         try {
             var body = request.getInputStream().readNBytes(maxBodyBytes + 1);
             if (body.length > maxBodyBytes) {
                 return empty(HttpStatus.CONTENT_TOO_LARGE);
             }
-            var envelope = json.readTree(body);
-            if (envelope == null || !envelope.isObject() || envelope.size() != 1) {
-                return empty(HttpStatus.BAD_REQUEST);
-            }
-            var items = envelope.path("records");
-            if (!items.isArray() || items.isEmpty()) {
-                return empty(HttpStatus.BAD_REQUEST);
-            }
-            if (items.size() > maxRecords) {
-                return empty(HttpStatus.CONTENT_TOO_LARGE);
-            }
-            batch = new ArrayList<RecordsIngestion.Submission>(items.size());
-            for (var item : items) {
-                var submission = RecordsIngestion.Submission.from(item);
-                if (submission == null) {
-                    // With no usable ID there is no contractual, correlatable result for the item.
-                    return empty(HttpStatus.BAD_REQUEST);
-                }
-                batch.add(submission);
-            }
+            envelope = json.readTree(body);
         } catch (IOException | JacksonException failure) {
             return empty(HttpStatus.BAD_REQUEST);
+        }
+        if (envelope == null || !envelope.isObject()) {
+            return empty(HttpStatus.BAD_REQUEST);
+        }
+        return action.apply(envelope, stationToken);
+    }
+
+    private ResponseEntity<RecordsIngestion.Results> batch(JsonNode envelope, String stationToken) {
+        var items = envelope.path("records");
+        if (envelope.size() != 1 || !items.isArray() || items.isEmpty()) {
+            return empty(HttpStatus.BAD_REQUEST);
+        }
+        if (items.size() > maxRecords) {
+            return empty(HttpStatus.CONTENT_TOO_LARGE);
+        }
+        var batch = new ArrayList<RecordsIngestion.Submission>(items.size());
+        for (var item : items) {
+            var submission = RecordsIngestion.Submission.from(item);
+            if (submission == null) {
+                // With no usable ID there is no contractual, correlatable result for the item.
+                return empty(HttpStatus.BAD_REQUEST);
+            }
+            batch.add(submission);
         }
         var result = ingestion.receive(batch, stationToken);
         return switch (result.decision()) {
@@ -95,7 +116,7 @@ class RecordsIngestionController {
         };
     }
 
-    private static ResponseEntity<RecordsIngestion.Results> empty(HttpStatus status) {
+    private static <T> ResponseEntity<T> empty(HttpStatus status) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).build();
     }
 

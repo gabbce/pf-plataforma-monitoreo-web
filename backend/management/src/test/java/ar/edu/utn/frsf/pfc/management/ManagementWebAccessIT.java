@@ -82,7 +82,7 @@ class ManagementWebAccessIT {
         jdbc.sql("""
                 TRUNCATE web_login_context, web_session, web_user, web_role, web_permission,
                          web_user_role, web_role_permission, web_machine_association,
-                         station_credential, station_credential_operation, audit_record RESTART IDENTITY
+                         station_session_producer, station_credential, station_credential_operation, audit_record RESTART IDENTITY
                 """).update();
         jdbc.sql("DELETE FROM machine_instance WHERE instance_id = '000124'").update();
         NOW.set(START);

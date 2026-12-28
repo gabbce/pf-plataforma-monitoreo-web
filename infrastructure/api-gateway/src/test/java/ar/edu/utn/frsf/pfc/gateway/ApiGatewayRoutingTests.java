@@ -49,26 +49,39 @@ class ApiGatewayRoutingTests {
     }
 
     @Test
-    void routesTheThreeIntegrationOperationsToTheirService() throws Exception {
+    void routesIntegrationOperationsToTheirService() throws Exception {
         assertRouted("POST", "/integration/v1/records", "records");
+        assertRouted("POST", "/integration/v1/work-sessions/activity", "records");
         assertRouted("GET", "/integration/v1/configuration?instanceId=001", "management");
         assertRouted("POST", "/integration/v1/configuration-results", "management");
     }
 
     @Test
     void forwardsTheStationBearerAndRecordsBody() throws Exception {
-        String path = "/integration/v1/records";
+        assertStationRequest("/integration/v1/records", "{\"records\":[{\"recordId\":\"example\"}]}", 200,
+                "{\"results\":[]}");
+    }
+
+    @Test
+    void forwardsTheStationBearerAndActivityBodyAndReturnsNoContent() throws Exception {
+        assertStationRequest("/integration/v1/work-sessions/activity", "{\"activitySequence\":1}", 204, "");
+    }
+
+    private void assertStationRequest(String path, String payload, int status, String body) throws Exception {
         String authorization = "Bearer " + "a".repeat(64);
-        String payload = "{\"records\":[{\"recordId\":\"example\"}]}";
         var forwarded = new CompletableFuture<ForwardedStationRequest>();
         records.createContext(path, exchange -> {
             try (exchange) {
                 forwarded.complete(new ForwardedStationRequest(exchange.getRequestMethod(),
                         exchange.getRequestURI().toString(), exchange.getRequestHeaders().getFirst("Authorization"),
                         new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-                var response = "{\"results\":[]}".getBytes(StandardCharsets.UTF_8);
+                if (status == 204) {
+                    exchange.sendResponseHeaders(status, -1);
+                    return;
+                }
+                var response = body.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, response.length);
+                exchange.sendResponseHeaders(status, response.length);
                 exchange.getResponseBody().write(response);
             }
         });
@@ -78,8 +91,8 @@ class ApiGatewayRoutingTests {
                     .build());
             assertThat(forwarded.get(5, TimeUnit.SECONDS))
                     .isEqualTo(new ForwardedStationRequest("POST", path, authorization, payload));
-            assertThat(response.statusCode()).isEqualTo(200);
-            assertThat(response.body()).isEqualTo("{\"results\":[]}");
+            assertThat(response.statusCode()).isEqualTo(status);
+            assertThat(response.body()).isEqualTo(body);
         } finally {
             records.removeContext(path);
         }
@@ -212,6 +225,10 @@ class ApiGatewayRoutingTests {
     @Test
     void rejectsUnconfiguredMethodsAndPaths() throws Exception {
         assertNotRouted("GET", "/integration/v1/records");
+        assertNotRouted("GET", "/integration/v1/work-sessions/activity");
+        assertNotRouted("POST", "/integration/v1/work-sessions/activity/");
+        assertNotRouted("POST", "/integration/v1/work-sessions/activity/extra");
+        assertNotRouted("POST", "/internal/v1/station-authorizations/check-session-producer");
         assertNotRouted("POST", "/integration/v1/configuration");
         assertNotRouted("POST", "/integration/v1/configuration-results/extra");
         assertNotRouted("POST", "/integration/v1/records/");

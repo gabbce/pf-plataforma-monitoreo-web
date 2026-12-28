@@ -56,8 +56,14 @@ de Gestión y exige un `403` con la misma sesión y el mismo corte.
 
 Los casos de diez minutos, ritmo real y ejecución continua se generan aparte.
 Se interrumpe la ejecución continua para recuperar su avance y se verifica
-que una parada explícita impida otra reanudación. El rechazo de configuración
-y la revocación se realizan al final en las bases de prueba. El proceso termina
+que una parada explícita impida otra reanudación.
+
+El mismo verificador designa al productor y activa las sesiones de P1-06.
+Comprueba el primer ciclo con dos mediciones, pulsos automáticos y apagado,
+el encendido siguiente y el reenvío de la corrida anterior. Contrasta los
+originales v1 y v2 y verifica los límites de una segunda credencial sin
+designación. El rechazo de configuración y la revocación se realizan en las
+bases de prueba. El proceso termina
 con código distinto de cero ante un fallo. Al salir desmonta los dos proyectos
 temporales y elimina sus volúmenes e imágenes locales.
 
@@ -276,11 +282,17 @@ requiere una copia separada y un procedimiento de restauración.
 ## Ciclos de alimentación y sesiones de trabajo
 
 El auxiliar implementa el [contrato de sesiones](../../docs/contratos/sesiones/README.md).
-Hasta que la ingesta admita v2 (#49), mantener `STATION_SESSIONS_ENABLED=false`
-en la plataforma compartida. Es el valor predeterminado. Para probar v2 usar
-una Instancia de prueba aislada, una credencial de prueba y un receptor
-compatible con los eventos y la actividad. La suite del módulo incluye ese
-receptor HTTP local y bases temporales. Se ejecuta desde la raíz con
+Para usar v2 con la plataforma de P1, actualizar primero los servicios,
+[designar el productor en Gestión](../platform/README.md#sesiones-de-trabajo)
+y detener cualquier simulación v1 antes de iniciar el ciclo. Sin asignación,
+la credencial de envío ordinario resulta insuficiente para v2. El auxiliar
+conserva `STATION_SESSIONS_ENABLED=false` como valor inicial para instalaciones
+anteriores. Activar la opción en todas las consolas del mismo proyecto,
+incluido el proceso de sincronización. Mantenerla activa mientras se usen
+ciclos o haya pendientes vinculados.
+
+La suite del módulo utiliza un receptor HTTP local y bases temporales.
+Se ejecuta desde la raíz con
 `./mvnw -pl station/auxiliary -am verify`.
 
 Al abrir una base SQLite anterior, el auxiliar migra el esquema local a
@@ -296,7 +308,7 @@ compatible. Proteger también los nuevos pendientes antes de cualquier cambio.
 
 Ejemplo de una hora acelerada con fechas de prueba. Partir de la base
 provisionada y la configuración preparada. Definir `STATION_PLATFORM_URL`
-y `STATION_SECRET_PATH` para el receptor de pruebas y su credencial. Mantener
+y `STATION_SECRET_PATH` para la plataforma de prueba y su credencial. Mantener
 esas variables y el mismo proyecto Compose en las consolas que se utilicen.
 
 ```bash

@@ -18,6 +18,7 @@ public final class StationCredentialCommand {
 
     private static final String PROVISION = "provision-station";
     private static final String REVOKE = "revoke-station";
+    private static final String ASSIGN = "assign-session-producer";
     private static final int UNIX_FILE_TYPE_MASK = 0170000;
     private static final int UNIX_CHARACTER_DEVICE = 0020000;
 
@@ -25,7 +26,7 @@ public final class StationCredentialCommand {
     }
 
     public static boolean matches(String[] args) {
-        return args.length > 0 && (PROVISION.equals(args[0]) || REVOKE.equals(args[0]));
+        return args.length > 0 && (PROVISION.equals(args[0]) || REVOKE.equals(args[0]) || ASSIGN.equals(args[0]));
     }
 
     public static int run(String[] args) {
@@ -48,7 +49,7 @@ public final class StationCredentialCommand {
             throw new StationCredentials.Rejected("Usage: provision-station <chassis> <producerId> <operation> [operation...]");
         }
         if (!provision && args.length != 3) {
-            throw new StationCredentials.Rejected("Usage: revoke-station <chassis> <producerId>");
+            throw new StationCredentials.Rejected("Usage: " + args[0] + " <chassis> <producerId>");
         }
         var instanceId = args[1];
         var producerId = args[2];
@@ -59,6 +60,9 @@ public final class StationCredentialCommand {
                 .web(WebApplicationType.NONE)
                 .run()) {
             var credentials = context.getBean(StationCredentials.class);
+            if (ASSIGN.equals(args[0])) {
+                return credentials.assignSessionProducer(instanceId, producerId);
+            }
             return provision ? credentials.provision(instanceId, producerId, operations, token)
                     : credentials.revoke(instanceId, producerId);
         } finally {

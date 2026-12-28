@@ -45,6 +45,7 @@ class StationAuthorizationSecurity {
         var internalRecordsRequests = new OrRequestMatcher(
                 paths.matcher(HttpMethod.POST, StationAuthorizationController.PATH),
                 paths.matcher(HttpMethod.POST, StationAuthorizationController.CONTACT_PATH),
+                paths.matcher(HttpMethod.POST, StationAuthorizationController.SESSION_PATH),
                 paths.matcher(HttpMethod.POST, WebMachineAccessController.PATH),
                 paths.matcher(HttpMethod.POST, DataContextController.PATH));
 

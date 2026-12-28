@@ -22,6 +22,9 @@ import ar.edu.utn.frsf.pfc.records.station.DataContextClient.TimeValidity;
 import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.HistoryQuery;
 import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.Measurement;
 import ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Result;
+import ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.Activity;
+import ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.Original;
+import ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.State;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
@@ -47,6 +50,9 @@ import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Status.ALREA
 import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Status.CONFLICT;
 import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Status.NOT_FOUND;
 import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Status.RETRY;
+import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Status.SESSION_CONFLICT;
+import static ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.END;
+import static ar.edu.utn.frsf.pfc.records.storage.WorkSessionStore.START;
 import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Status.STORED;
 import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.StorageClass.OPERATIONAL;
 import static ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.StorageClass.REVIEW;
@@ -114,6 +120,8 @@ class StoredDataRecordsIT {
         collection.createIndex(compoundIndex(ascending("instanceId", "storageClass", "original.definitionId"),
                 descending("occurredAtSecond", "occurredAtNano", "recordId")));
         client.getDatabase("records").createCollection(MeasurementReads.STATE_COLLECTION);
+        client.getDatabase("records").getCollection(WorkSessionStore.ACTIVITY)
+                .createIndex(ascending("instanceId", "workSessionId", "activitySequence"), new IndexOptions().unique(true));
     }
 
     @AfterAll
@@ -130,6 +138,7 @@ class StoredDataRecordsIT {
     @BeforeEach
     void prepareStorage() {
         collection.deleteMany(new Document());
+        client.getDatabase("records").getCollection(WorkSessionStore.ACTIVITY).deleteMany(new Document());
         visibilityState().deleteMany(new Document());
         WRITES.clear();
         storage = storageAt(FIRST_RECEIPT);
@@ -516,6 +525,293 @@ class StoredDataRecordsIT {
         assertThat(updated.items().get(1).recordId()).isEqualTo("late");
         assertThatThrownBy(() -> restarted.historyAt(hour(1), clock.instant().plusSeconds(1)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static final String A = "00000000-0000-4000-8000-000000000101";
+    private static final String B = "00000000-0000-4000-8000-000000000102";
+
+    private WorkSessionStore sessions(MeasurementReads reads, Clock clock) {
+        return new WorkSessionStore(client.getDatabase("records"), reads, storage, clock,
+                Duration.ofHours(1), Duration.ofMinutes(1), Duration.ofSeconds(10), Duration.ofMinutes(5));
+    }
+
+    private static Original event(String id, long seq, String type, Instant time, String cycle, long ordinal) {
+        return Original.event("000123", id, "station-a", seq, type, time, TimeValidity.VALID, cycle, ordinal);
+    }
+
+    private static Original data(String id, long seq, Instant at, String cycle, long ordinal) {
+        return Original.data(new DataRecord(2, "000123", id, "station-a", seq, "engine.rpm", "engine",
+                at, TimeValidity.VALID, "config-a", new DataRecord.Payload(BigDecimal.ZERO, "rpm",
+                DataRecord.Quality.VALID)), cycle, ordinal);
+    }
+
+    private static Activity pulse(String cycle, long ordinal, long sequence, Instant time) {
+        return new Activity("000123", "station-a", cycle, ordinal, sequence, time);
+    }
+
+    @Test
+    void reconcilesDelayedRecordsWithoutChangingPriorCutsOrInheritingLegacyValues() {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var reads = readings(clock);
+        var sessions = sessions(reads, clock);
+        var historical = context("historical");
+        assertThat(storage.store(record("000123", "legacy", "40"), historical).status()).isEqualTo(STORED);
+        var first = event("start", 1, START, OCCURRENCE, A, 1);
+        assertThat(sessions.store(first, null).status()).isEqualTo(STORED);
+        var initial = OCCURRENCE.plusSeconds(15);
+        var sample = data("rpm", 2, initial, A, 1);
+        assertThat(sessions.store(sample, historical).status()).isEqualTo(STORED);
+        assertThat(sessions.store(event("new", 5, START, OCCURRENCE.plusSeconds(60), B, 2), null).status())
+                .isEqualTo(STORED);
+        clock.set(LATER_RECEIPT);
+        var cut = reads.issueCut();
+        var old = sessions.at("000123", A, cut).orElseThrow();
+        assertThat(old.status()).isEqualTo(State.FINISHED);
+        assertThat(old.endedAt()).isEqualTo(initial);
+        assertThat(old.durationSeconds()).isEqualTo(15L);
+        assertThat(sessions.at("000123", B, cut).orElseThrow().status()).isEqualTo(State.END_UNCONFIRMED);
+        assertThat(sessions.at("123", A, cut)).isEmpty();
+        assertThat(sessions.activity(pulse(A, 1, 1, LATER_RECEIPT), clock.instant())).isFalse();
+        assertThat(sessions.store(sample, context("replacement")))
+                .isEqualTo(new Result(ALREADY_STORED, OPERATIONAL, FIRST_RECEIPT));
+        assertThat(stored("000123", "rpm").get("context", Document.class).getString("sourceId"))
+                .isEqualTo("historical");
+        assertThat(sessions.store(data("later", 3, OCCURRENCE.plusSeconds(25), A, 1), historical).status())
+                .isEqualTo(STORED);
+        clock.set(LATER_RECEIPT.plusSeconds(1));
+        var revised = reads.issueCut();
+        assertThat(sessions.at("000123", A, revised).orElseThrow().durationSeconds()).isEqualTo(25L);
+        var end = event("end", 4, END, OCCURRENCE.plusSeconds(30), A, 1);
+        assertThat(sessions.store(end, null).status()).isEqualTo(STORED);
+        clock.set(LATER_RECEIPT.plusSeconds(2));
+        var restarted = readings(clock);
+        var reopened = sessions(restarted, clock);
+        assertThat(reopened.at("000123", A, cut)).contains(old);
+        assertThat(reopened.at("000123", A, restarted.issueCut()).orElseThrow().durationSeconds()).isEqualTo(30L);
+        assertThat(reopened.store(end, null).status()).isEqualTo(ALREADY_STORED);
+        assertThat(reopened.store(data("outside", 6, OCCURRENCE.plusSeconds(31), A, 1), historical).status())
+                .isEqualTo(SESSION_CONFLICT);
+        assertThat(reads.historyAt(hour(1), cut).items()).extracting(Measurement::recordId)
+                .containsExactly("legacy", "rpm");
+    }
+
+    @Test
+    void acceptsPartialCyclesButRejectsInconsistentIdentityEventsAndBounds() {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var reads = readings(clock);
+        var sessions = sessions(reads, clock);
+        assertThat(sessions.store(event("end", 4, END, OCCURRENCE, B, 2), null).status()).isEqualTo(STORED);
+        assertThat(sessions.store(event("only-start", 1, START, OCCURRENCE.minusSeconds(60), A, 1), null).status())
+                .isEqualTo(STORED);
+        clock.set(LATER_RECEIPT);
+        var cut = reads.issueCut();
+        var partial = sessions.at("000123", B, cut).orElseThrow();
+        assertThat(partial.startedAt()).isNull();
+        assertThat(partial.durationSeconds()).isNull();
+        assertThat(partial.status()).isEqualTo(State.FINISHED);
+        var empty = sessions.at("000123", A, cut).orElseThrow();
+        assertThat(empty.startedAt()).isEqualTo(empty.endedAt());
+        assertThat(empty.durationSeconds()).isNull();
+        assertThat(sessions.store(event("end", 4, END, OCCURRENCE.plusSeconds(1), B, 2), null).status())
+                .isEqualTo(CONFLICT);
+        for (var invalid : List.of(event("other-end", 5, END, OCCURRENCE, B, 2),
+                event("changed", 5, START, OCCURRENCE, B, 3), event("taken", 5, START, OCCURRENCE, A, 2),
+                event("reused-sequence", 1, START, OCCURRENCE, B, 2),
+                event("out-of-bounds", 2, START, OCCURRENCE.plusNanos(1), B, 2))) {
+            assertThat(sessions.store(invalid, null).status()).isEqualTo(SESSION_CONFLICT);
+        }
+        assertThat(sessions.store(data("at-end", 3, OCCURRENCE, B, 2), context("rpm-a")).status()).isEqualTo(STORED);
+        assertThat(sessions.store(event("start", 2, START, OCCURRENCE.minusSeconds(10), B, 2), null).status())
+                .isEqualTo(STORED);
+        clock.set(LATER_RECEIPT.plusSeconds(10));
+        assertThat(sessions.at("000123", B, reads.issueCut()).orElseThrow().durationSeconds()).isEqualTo(10L);
+        assertThat(sessions.activity(pulse(B, 2, 1, clock.instant()), clock.instant())).isFalse();
+    }
+
+    @Test
+    void onlyFreshActivityCanRestoreTheLatestOpenCycleAndExpiryIsInclusive() {
+        var base = FIRST_RECEIPT.truncatedTo(ChronoUnit.SECONDS);
+        var clock = new MutableClock(base);
+        var reads = readings(clock);
+        var sessions = sessions(reads, clock);
+        assertThat(sessions.activity(pulse(A, 1, 1, base), clock.instant())).isFalse();
+        sessions.store(event("start", 1, START, OCCURRENCE, A, 1), null);
+        assertThat(sessions.activity(pulse(A, 1, 2, base.minusSeconds(60)), clock.instant())).isTrue();
+        assertThat(sessions.activity(pulse(A, 1, 3, base.minusSeconds(60).minusNanos(1)), clock.instant())).isFalse();
+        assertThat(sessions.activity(pulse(A, 1, 3, base.plusSeconds(10).plusNanos(1)), clock.instant())).isFalse();
+        clock.set(base.plusSeconds(3599));
+        var early = reads.issueCut();
+        assertThat(sessions.at("000123", A, early).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
+        assertThat(sessions.activity(pulse(A, 1, 2, clock.instant()), clock.instant())).isFalse();
+        assertThat(sessions.activity(pulse(A, 1, 1, clock.instant()), clock.instant())).isFalse();
+        sessions.store(data("pending", 2, OCCURRENCE.plusSeconds(1), A, 1), context("rpm-a"));
+        var review = Original.event("000123", "invalid", "station-a", 3, START, null, TimeValidity.INVALID, B, 2);
+        assertThat(sessions.store(review, null).storageClass()).isEqualTo(REVIEW);
+        clock.set(base.plusSeconds(3600));
+        var atExpiry = reads.issueCut();
+        assertThat(sessions.at("000123", A, atExpiry).orElseThrow().status()).isEqualTo(State.END_UNCONFIRMED);
+        assertThat(sessions.at("000123", B, atExpiry)).isEmpty();
+        clock.set(base.plusSeconds(3601));
+        var restarted = readings(clock);
+        var resumed = sessions(restarted, clock);
+        assertThat(resumed.at("000123", A, restarted.issueCut()).orElseThrow().status())
+                .isEqualTo(State.END_UNCONFIRMED);
+        assertThat(resumed.activity(pulse(A, 1, 4, clock.instant()), clock.instant())).isTrue();
+        clock.set(base.plusSeconds(3602));
+        assertThat(resumed.at("000123", A, restarted.issueCut()).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
+        assertThat(resumed.at("000123", A, atExpiry).orElseThrow().status()).isEqualTo(State.END_UNCONFIRMED);
+        resumed.store(data("newer", 5, OCCURRENCE.plusSeconds(200), B, 2), context("rpm-a"));
+        assertThat(resumed.activity(pulse(A, 1, 5, clock.instant()), clock.instant())).isFalse();
+        assertThat(resumed.activity(pulse(B, 2, 1, clock.instant()), clock.instant())).isFalse();
+        clock.set(base.plusSeconds(3603));
+        assertThat(resumed.at("000123", A, restarted.issueCut()).orElseThrow().status()).isEqualTo(State.FINISHED);
+    }
+
+    @Test
+    void serializesCompetingCyclesAndActivitySequences() throws Exception {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var sessions = sessions(readings(clock), clock);
+        var a = event("start-a", 1, START, OCCURRENCE, A, 1);
+        var b = event("start-b", 2, START, OCCURRENCE, B, 1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var gate = new CountDownLatch(1);
+            var left = pool.submit(() -> {
+                gate.await();
+                return sessions.store(a, null).status();
+            });
+            var right = pool.submit(() -> {
+                gate.await();
+                return sessions.store(b, null).status();
+            });
+            gate.countDown();
+            var result = left.get(10, TimeUnit.SECONDS);
+            assertThat(List.of(result, right.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(STORED, SESSION_CONFLICT);
+            var winner = result == STORED ? a : b;
+            assertThat(sessions.store(winner, null).status()).isEqualTo(ALREADY_STORED);
+            var pulse = pulse(winner.workSessionId(), 1, 1, FIRST_RECEIPT);
+            var first = pool.submit(() -> sessions.activity(pulse, clock.instant()));
+            var second = pool.submit(() -> sessions.activity(pulse, clock.instant()));
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+            assertThat(sessions(readings(clock), clock).activity(pulse, clock.instant())).isFalse();
+        }
+    }
+
+    @Test
+    void completesAnInterruptedReservationAndFencesAnUncertainPulseOnRestart() {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var reads = readings(clock);
+        var sessions = sessions(reads, clock);
+        var prior = reads.issueCut();
+        var start = event("start", 1, START, OCCURRENCE, A, 1);
+        var failure = new Document("namespace", "records." + StoredDataRecords.COLLECTION).append("errorCode", 2);
+        withOneFailure("update", failure, () -> assertThat(sessions.store(start, null).status()).isEqualTo(RETRY));
+        assertThat(stored("000123", "start")).isNull();
+        assertThat(visibilityState().find().first().get("pending")).isNotNull();
+        clock.set(LATER_RECEIPT);
+        var restarted = readings(clock);
+        var recovered = sessions(restarted, clock);
+        var beforePulse = restarted.issueCut();
+        assertThat(recovered.at("000123", A, prior)).isEmpty();
+        assertThat(recovered.store(start, null).status()).isEqualTo(ALREADY_STORED);
+        assertThat(stored("000123", "start").getString("receivedAt")).isEqualTo(FIRST_RECEIPT.toString());
+
+        var signal = pulse(A, 1, 1, LATER_RECEIPT);
+        var uncertain = new Document("namespace", "records." + WorkSessionStore.ACTIVITY)
+                .append("writeConcernError", new Document("code", 64).append("errmsg", "Unconfirmed pulse"));
+        withOneFailure("update", uncertain, () -> assertThatThrownBy(() -> recovered.activity(signal, clock.instant()))
+                .isInstanceOf(com.mongodb.MongoException.class));
+        clock.set(LATER_RECEIPT.plusSeconds(1));
+        var next = readings(clock);
+        var resumed = sessions(next, clock);
+        assertThat(resumed.activity(signal, clock.instant())).isFalse();
+        assertThat(resumed.at("000123", A, beforePulse).orElseThrow().status()).isEqualTo(State.END_UNCONFIRMED);
+        assertThat(resumed.at("000123", A, next.issueCut()).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
+        var signals = client.getDatabase("records").getCollection(WorkSessionStore.ACTIVITY);
+        assertThat(signals.countDocuments()).isOne();
+        assertThat(signals.find().first().getString("receivedAt")).isEqualTo(LATER_RECEIPT.toString());
+    }
+
+    @Test
+    void aLegacyWinnerDuringV2PublicationPreservesTheOriginalAndReleasesTheReservation() {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var reads = readings(clock);
+        var prior = reads.issueCut();
+        var sessions = sessions(reads, clock);
+        var start = event("mixed", 1, START, OCCURRENCE, A, 1);
+        var failure = new Document("namespace", "records." + StoredDataRecords.COLLECTION).append("errorCode", 2);
+        withOneFailure("update", failure, () -> assertThat(sessions.store(start, null).status()).isEqualTo(RETRY));
+        assertThat(visibilityState().find().first().get("pending")).isNotNull();
+        var legacy = record("000123", "mixed", "41");
+        assertThat(storage.store(legacy, context("rpm")).status()).isEqualTo(STORED);
+        clock.set(LATER_RECEIPT);
+        var restarted = readings(clock);
+        var recovered = sessions(restarted, clock);
+        assertThat(recovered.store(start, null).status()).isEqualTo(CONFLICT);
+        assertThat(visibilityState().find().first().get("pending")).isNull();
+        assertThat(storage.store(legacy, context("rpm")).status()).isEqualTo(ALREADY_STORED);
+        restarted.confirmVisible("000123", "mixed");
+        clock.set(LATER_RECEIPT.plusSeconds(1));
+        assertThat(recovered.at("000123", A, restarted.issueCut())).isEmpty();
+        assertThat(recovered.at("000123", A, prior)).isEmpty();
+        assertThat(stored("000123", "mixed").get("original", Document.class).getInteger("schemaVersion")).isOne();
+    }
+
+    @Test
+    void enforcesTheJointTimingBudgetAndEvaluatesFreshnessBeforeTheStorageDelay() {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var reads = readings(clock);
+        assertThatThrownBy(() -> new WorkSessionStore(client.getDatabase("records"), reads, storage, clock,
+                Duration.ofSeconds(130), Duration.ofMinutes(1), Duration.ofSeconds(10), Duration.ofMinutes(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        var sessions = sessions(reads, clock);
+        assertThat(sessions.store(event("start", 1, START, OCCURRENCE, A, 1), null).status()).isEqualTo(STORED);
+        clock.set(LATER_RECEIPT);
+        var received = FIRST_RECEIPT.plusSeconds(1);
+        assertThat(sessions.activity(pulse(A, 1, 1, received.plusSeconds(11)), received)).isFalse();
+        assertThat(sessions.activity(pulse(A, 1, 2, received.minusSeconds(60)), received)).isTrue();
+        clock.set(received.plusSeconds(3600));
+        // The issued cut is truncated to microseconds, seven nanoseconds before expiry.
+        var lastActiveCut = reads.issueCut();
+        assertThat(sessions.at("000123", A, lastActiveCut).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
+        clock.set(lastActiveCut.plus(1, ChronoUnit.MICROS));
+        assertThat(sessions.at("000123", A, reads.issueCut()).orElseThrow().status())
+                .isEqualTo(State.END_UNCONFIRMED);
+    }
+
+    @Test
+    void rejectsPublicationIfAnotherWriterHasAdvancedTheValidatedRevision() {
+        var clock = new MutableClock(FIRST_RECEIPT);
+        var first = readings(clock);
+        var second = sessions(readings(clock), clock);
+        synchronized (first) {
+            var validated = first.reconcileSessions();
+            assertThat(second.store(event("start", 1, START, OCCURRENCE, A, 1), null).status()).isEqualTo(STORED);
+            var stale = new Document("receivedAt", FIRST_RECEIPT.toString());
+            assertThatThrownBy(() -> first.publishSession(validated, stale, true))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+        assertThat(client.getDatabase("records").getCollection(WorkSessionStore.ACTIVITY).countDocuments()).isZero();
+        assertThat(sessions(first, clock).store(event("other", 2, START, OCCURRENCE, B, 1), null).status())
+                .isEqualTo(SESSION_CONFLICT);
+    }
+
+    @Test
+    void delayedAuthorizationDoesNotMoveTheLastReceiptBackwardsOrLowerTheSequence() {
+        var base = FIRST_RECEIPT.truncatedTo(ChronoUnit.SECONDS);
+        var clock = new MutableClock(base);
+        var reads = readings(clock);
+        var sessions = sessions(reads, clock);
+        assertThat(sessions.store(event("start", 1, START, OCCURRENCE, A, 1), null).status()).isEqualTo(STORED);
+        clock.set(base.plusSeconds(5));
+        assertThat(sessions.activity(pulse(A, 1, 1, base), base.plusSeconds(3))).isTrue();
+        assertThat(sessions.activity(pulse(A, 1, 2, base.plusSeconds(1)), base.plusSeconds(2))).isTrue();
+        assertThat(sessions.activity(pulse(A, 1, 2, clock.instant()), clock.instant())).isFalse();
+        clock.set(base.plusSeconds(3602));
+        assertThat(sessions.at("000123", A, reads.issueCut()).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
+        clock.set(base.plusSeconds(3603));
+        assertThat(sessions.at("000123", A, reads.issueCut()).orElseThrow().status()).isEqualTo(State.END_UNCONFIRMED);
     }
 
     private static HistoryQuery hour(int page) {

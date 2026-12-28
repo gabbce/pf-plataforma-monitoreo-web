@@ -57,6 +57,8 @@ class StationCredentialsIT {
     private static final String RECORDS_TOKEN = "abaef0123456789c".repeat(4);
     private static final String PROVISION = "provision-station";
     private static final String REVOKE = "revoke-station";
+    private static final String ASSIGN = "assign-session-producer";
+    private static final String SESSION_PATH = "/internal/v1/station-authorizations/check-session-producer";
     private static final String CHECK_PATH = "/internal/v1/station-authorizations/check";
     private static final String CONTACT_PATH = "/internal/v1/station-authorizations/check-and-record-contact";
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -108,6 +110,7 @@ class StationCredentialsIT {
         credentials = POSTGRES.bean(StationCredentials.class);
         assertThat(credentialCount()).isOne();
         assertThat(credentials.authorizes(INSTANCE, PRODUCER, RECORDS_WRITE, bytes(TOKEN))).isTrue();
+        assertThat(credentials.authorizeSessionProducerAndRecordContact(INSTANCE, PRODUCER, bytes(TOKEN))).isFalse();
         assertThat(contactAt()).isNull();
         assertThat(auditEntries()).isEmpty();
     }
@@ -119,8 +122,10 @@ class StationCredentialsIT {
 
     @BeforeEach
     void clearCredentials() {
-        jdbc.sql("TRUNCATE station_credential_operation, station_credential RESTART IDENTITY").update();
-        jdbc.sql("DELETE FROM audit_record WHERE element_type = 'station_credential'").update();
+        jdbc.sql("TRUNCATE station_session_producer, station_credential_operation, station_credential RESTART IDENTITY")
+                .update();
+        jdbc.sql("DELETE FROM audit_record WHERE element_type IN ('station_credential', 'station_session_producer')")
+                .update();
     }
 
     @Test
@@ -128,7 +133,7 @@ class StationCredentialsIT {
         var flyway = POSTGRES.bean(Flyway.class);
         flyway.validate();
         assertThat(flyway.info().applied()).extracting(migration -> migration.getVersion().getVersion())
-                .containsExactly("1", "2", "3", "4", "5", "6");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7");
         assertThat(jdbc.sql("SELECT instance_id FROM machine_instance ORDER BY instance_id").query(String.class).list())
                 .containsExactly(INSTANCE, "000124");
         assertThat(jdbc.sql("SELECT logout_csrf_token FROM web_session").query(String.class).single())
@@ -137,6 +142,73 @@ class StationCredentialsIT {
                 .query(String.class).single()).isEqualTo(INSTANCE);
         assertThat(credentialCount()).isZero();
         assertThat(auditEntries()).isEmpty();
+    }
+
+    @Test
+    void requiresExplicitAssignmentInAdditionToWriteAccessAndPreservesItAfterRevocation() throws Exception {
+        credentials.provision(INSTANCE, PRODUCER, Set.of(RECORDS_WRITE), bytes(TOKEN));
+        credentials.provision(INSTANCE, "station-b", Set.of(RECORDS_WRITE), bytes(OTHER_TOKEN));
+        try (var client = HttpClient.newHttpClient()) {
+            assertAuthorization(client, SESSION_PATH, INSTANCE, PRODUCER, RECORDS_WRITE, TOKEN, 403);
+            assertOutcome(command("", ASSIGN, INSTANCE, PRODUCER), CREATED);
+            assertOutcome(command("", ASSIGN, INSTANCE, PRODUCER), ALREADY_EXISTS);
+            assertAuthorization(client, SESSION_PATH, INSTANCE, "station-b", RECORDS_WRITE, OTHER_TOKEN, 403);
+            assertAuthorization(client, SESSION_PATH, INSTANCE, PRODUCER, RECORDS_WRITE, OTHER_TOKEN, 403);
+            assertAuthorization(client, SESSION_PATH, "123", PRODUCER, RECORDS_WRITE, TOKEN, 403);
+            assertThat(jdbc.sql("SELECT count(last_authenticated_contact_at) FROM station_credential")
+                    .query(Integer.class).single()).isZero();
+            assertAuthorization(client, CONTACT_PATH, INSTANCE, "station-b", RECORDS_WRITE, OTHER_TOKEN, 204);
+            assertAuthorization(client, SESSION_PATH, INSTANCE, PRODUCER, RECORDS_WRITE, TOKEN, 204);
+            var last = contactAt();
+            assertThat(last).isNotNull();
+            credentials.revoke(INSTANCE, PRODUCER);
+            assertAuthorization(client, SESSION_PATH, INSTANCE, PRODUCER, RECORDS_WRITE, TOKEN, 403);
+            assertThat(contactAt()).isEqualTo(last);
+            assertThatThrownBy(() -> credentials.assignSessionProducer(INSTANCE, "station-b"))
+                    .hasMessage("Conflicting Station session producer");
+            assertThat(jdbc.sql("SELECT element_id FROM audit_record WHERE element_type = 'station_session_producer'")
+                    .query(String.class).list()).containsExactly(INSTANCE);
+        }
+    }
+
+    @Test
+    void assignmentNeverCreatesOrElevatesAStationCredential() {
+        assertThatThrownBy(() -> credentials.assignSessionProducer(INSTANCE, PRODUCER))
+                .hasMessage("Unknown Station credential");
+        credentials.provision(INSTANCE, PRODUCER, Set.of(CONFIGURATION_READ), bytes(TOKEN));
+        credentials.provision(INSTANCE, "station-b", Set.of(RECORDS_WRITE), bytes(OTHER_TOKEN));
+        credentials.revoke(INSTANCE, "station-b");
+        for (var producer : List.of(PRODUCER, "station-b")) {
+            assertThatThrownBy(() -> credentials.assignSessionProducer(INSTANCE, producer))
+                    .hasMessage("An active RECORDS_WRITE grant is required");
+        }
+        assertThat(credentials.authorizes(INSTANCE, PRODUCER, RECORDS_WRITE, bytes(TOKEN))).isFalse();
+        assertThat(jdbc.sql("SELECT count(*) FROM station_session_producer").query(Integer.class).single()).isZero();
+    }
+
+    @Test
+    void onlyOneConcurrentAssignmentCanWin() throws Exception {
+        credentials.provision(INSTANCE, PRODUCER, Set.of(RECORDS_WRITE), bytes(TOKEN));
+        credentials.provision(INSTANCE, "station-b", Set.of(RECORDS_WRITE), bytes(OTHER_TOKEN));
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> assignAfter(start, PRODUCER));
+            var second = executor.submit(() -> assignAfter(start, "station-b"));
+            start.countDown();
+            var results = List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
+            var winner = jdbc.sql("SELECT producer_id FROM station_session_producer").query(String.class).single();
+            assertThat(results).containsExactlyInAnyOrder(winner, "Conflicting Station session producer");
+        }
+    }
+
+    private static String assignAfter(CountDownLatch start, String producer) throws InterruptedException {
+        start.await();
+        try {
+            assertThat(credentials.assignSessionProducer(INSTANCE, producer)).isEqualTo(CREATED);
+            return producer;
+        } catch (IllegalArgumentException rejected) {
+            return rejected.getMessage();
+        }
     }
 
     @Test
