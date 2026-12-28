@@ -78,11 +78,14 @@ test('sub-millisecond occurrences sort by time before record ID', () => {
 
 test('complete session preserves a single zero at the close and the exact server cutoff on every page', async context => {
   const urls: URL[] = []
+  const controller = new AbortController()
+  let networkSignal: AbortSignal | null | undefined
   const cutoff = '2026-01-15T12:11:00.123456Z'
   context.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
     const url = new URL(path, 'http://localhost')
     urls.push(url)
-    assert.equal(init.signal, signal)
+    networkSignal = init.signal
+    assert.equal(networkSignal?.aborted, false)
     assert.equal(init.cache, 'no-store')
     assert.equal(init.credentials, 'same-origin')
     assert.equal(url.pathname, '/api/v1/machines/000123/work-sessions/' + id + '/measurements/history')
@@ -90,7 +93,9 @@ test('complete session preserves a single zero at the close and the exact server
     assert.equal(url.searchParams.has('from') || url.searchParams.has('to'), false)
     return Response.json({ ...page.value, asOf: cutoff })
   })
-  const records = await source.series(id, cutoff, point.definitionId, undefined, signal)
+  const records = await source.series(id, cutoff, point.definitionId, undefined, controller.signal)
+  controller.abort()
+  assert.equal(networkSignal?.aborted, true)
   assert.equal(records[0].value, 0)
   assert.equal(records[0].occurredAt, session.endedAt)
   assert.equal(urls.length, 1)

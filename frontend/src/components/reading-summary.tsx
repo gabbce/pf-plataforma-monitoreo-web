@@ -9,6 +9,7 @@ export function ReadingSummary({
   asOf,
   heading: Heading = 'h2',
   showAllStatuses = false,
+  onInspect,
 }: {
   definition: MeasurementDefinition
   reading: LatestReadings['items'][number] | undefined
@@ -16,6 +17,7 @@ export function ReadingSummary({
   asOf: number
   heading?: 'h2' | 'h3'
   showAllStatuses?: boolean
+  onInspect?: (open: boolean) => void
 }) {
   const { name, unit } = definition
 
@@ -49,7 +51,7 @@ export function ReadingSummary({
       </p>
       {qualityText && <p className="text-sm font-medium">{qualityText}</p>}
       {freshnessText && <p className="text-sm font-medium">{freshnessText}</p>}
-      <div><ReadingPanel chassis={chassis} name={name} reading={measurement} asOf={asOf} /></div>
+      <div><ReadingPanel chassis={chassis} name={name} reading={measurement} asOf={asOf} onInspect={onInspect} /></div>
     </div>
   )
 }

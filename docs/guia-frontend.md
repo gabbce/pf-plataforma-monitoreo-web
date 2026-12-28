@@ -1,6 +1,6 @@
 # Guía del frontend
 
-La compilación estándar permite ingresar, consultar las máquinas autorizadas
+La compilación estándar permite ingresar, elegir una máquina autorizada
 y consultar el resumen, las tendencias y el histórico por sesión de trabajo. El modo local
 de escenarios usa los [ejemplos del contrato web](contratos/web/ejemplos/)
 y los [criterios aprobados de las interfaces](diseno/interfaces-p1.md).
@@ -10,7 +10,7 @@ versiones de Node.js y npm.
 Los escenarios de períodos fijos corresponden a la base visual inicial.
 El [contrato de sesiones de trabajo](contratos/sesiones/README.md) describe
 la consulta de P1-06. La [referencia visual por sesiones](diseno/interfaces-p1.md#refinamiento-de-p1-06)
-incluye también la actualización periódica prevista para [#45](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/45).
+describe la selección, la consulta y los avisos de actualización de la ficha.
 
 ## Instalar y ejecutar
 
@@ -47,8 +47,43 @@ lecturas que coinciden con el cierre.
 Al editar el intervalo, introduce las dos fechas en hora argentina. El inicio
 se incluye y el fin se excluye. Solo cambian las tendencias. El cliente
 reutiliza el corte UTC del servidor en el resumen, las dos series y todas
-sus páginas. Para tomar un corte nuevo, vuelve a abrir la máquina o recarga.
-La ficha no calcula la vigencia ni deduce ausencias por distancia entre puntos.
+sus páginas. La ficha no deduce ausencias por distancia entre puntos.
+
+### Actualización automática de la ficha
+
+Puedes dejar la ficha abierta antes de encender Station. La aplicación
+consulta la API mientras la pestaña está visible, detecta el primer ciclo
+y sigue los siguientes. Cada consulta completa reúne el selector, el resumen
+y todas las páginas de las tendencias bajo un nuevo corte de Registros.
+Gestión aporta por separado el último contacto autenticado de la máquina.
+La actualización funciona con cualquier Station autorizada.
+
+Con inicio conocido, «Tiempo transcurrido» mide desde el inicio del ciclo
+en curso hasta el corte. Al finalizar se muestra la duración informada por
+Registros. Ninguna de las dos medidas acredita horas efectivas de motor.
+La antigüedad de la lectura se calcula desde su ocurrencia. La vigencia y
+el estado de la sesión provienen del servidor. El contacto por sí solo
+no renueva las mediciones ni confirma el fin de un ciclo.
+
+Al seleccionar una sesión anterior o aplicar un intervalo, la ficha sigue
+consultando ese ciclo. Si comienza otro, mantiene la selección y ofrece
+«Ver sesión actual». El detalle abierto conserva la muestra elegida.
+El histórico queda fuera de la actualización periódica.
+
+Si falla una actualización, la ficha conserva el último conjunto completo,
+avisa «Actualización pendiente» y reintenta automáticamente. El vencimiento
+de la sesión web y la pérdida de permisos retiran también los paneles abiertos.
+Ocultar la pestaña interrumpe la consulta. Al volver se inicia otra de inmediato.
+
+Por defecto, la aplicación espera 3 segundos desde el fin de cada consulta
+para iniciar la siguiente. Para cambiar la espera, define
+`VITE_SESSION_REFRESH_MS` en milisegundos enteros positivos al compilar.
+Por ejemplo, `VITE_SESSION_REFRESH_MS=5000 make dev` reconstruye el entorno
+con una espera de 5 segundos. El cambio requiere recompilar el frontend.
+La espera es independiente de las cadencias de adquisición, registro y
+sincronización de Station y del umbral de inactividad de Registros.
+Cada actualización solicita las series completas del período mostrado.
+El tráfico y el tiempo de consulta crecen con la cantidad de muestras.
 
 ### Histórico de sesiones
 

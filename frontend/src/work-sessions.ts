@@ -27,7 +27,8 @@ export function sessionSource(chassis: string): SessionSource {
 
   async function get<T extends { asOf: string }>(path: string, signal: AbortSignal, params: Record<string, string> = {}) {
     const query = new URLSearchParams(params).toString()
-    const response = await request(base + path + (query ? '?' + query : ''), signal)
+    const response = await request(base + path + (query ? '?' + query : ''),
+      AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
     const result: T = await response.json()
     if (!Number.isFinite(Date.parse(result.asOf)) || (params.asOf && result.asOf !== params.asOf)) {
       throw new WebError(500)
@@ -122,17 +123,18 @@ export async function loadSeries(
   source: SessionSource, session: WorkSession, asOf: string, definitions: string[],
   range: Interval | undefined, signal: AbortSignal,
 ) {
-  // A transient failure must never mask a concurrent authorization failure.
-  const results = await Promise.all(definitions.map(async definition => {
-    try {
-      return await source.series(session.workSessionId, asOf, definition, range, signal)
-    } catch (error) {
-      if (error instanceof WebError && (error.status === 401 || error.status === 403)) throw error
-      return error instanceof WebError ? error : new WebError(500)
-    }
-  }))
-  return results.map(result => {
+  return authorizedResults(definitions.map(definition =>
+    source.series(session.workSessionId, asOf, definition, range, signal)))
+}
+
+// Fail immediately on denial, but don't let a transient error mask a sibling denial.
+export async function authorizedResults<const T extends readonly Promise<unknown>[]>(requests: T) {
+  const results = await Promise.all(requests.map(request => request.catch((error: unknown) => {
+    if (error instanceof WebError && (error.status === 401 || error.status === 403)) throw error
+    return error instanceof WebError ? error : new WebError(500)
+  })))
+  for (const result of results) {
     if (result instanceof WebError) throw result
-    return result
-  })
+  }
+  return results as { [K in keyof T]: Awaited<T[K]> }
 }

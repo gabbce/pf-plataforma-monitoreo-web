@@ -41,6 +41,11 @@ construir y arrancar el entorno central y cargar la máquina ficticia y las
 cuentas de prueba. Abre `http://localhost:8095/` y consulta las credenciales
 con `make cuentas`.
 
+El servicio `nginx` compila la ficha con la espera entre actualizaciones
+definida por `VITE_SESSION_REFRESH_MS`. Consulta la
+[guía del frontend](../../docs/guia-frontend.md#actualización-automática-de-la-ficha)
+para cambiarla al reconstruir la imagen.
+
 | Comando | Operación |
 | --- | --- |
 | `make estado` | Muestra el estado de los servicios. |

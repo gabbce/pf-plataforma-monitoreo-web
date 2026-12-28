@@ -51,6 +51,10 @@ los archivos estáticos en `dist/`. `make lint` ejecuta Oxlint y TypeScript.
 paginación e intercambio de fechas. Para usar la compilación estándar con
 la API, sigue la [guía del entorno Compose](../docs/guia-frontend.md#acceso-y-lecturas-en-compose).
 
+La [actualización automática de la ficha](../docs/guia-frontend.md#actualización-automática-de-la-ficha)
+se configura al compilar con `VITE_SESSION_REFRESH_MS` (3000 ms por defecto).
+Los escenarios locales mantienen sus ejemplos fijos.
+
 ## Organización
 
 `index.html` contiene el elemento raíz que monta React desde `src/main.tsx`.

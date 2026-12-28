@@ -27,6 +27,7 @@ type MeasurementChartProps = {
   to: number
   asOf: number
   showTitle?: boolean
+  onInspect?: (open: boolean) => void
 }
 
 const chartValue = (reading: Measurement | null) => {
@@ -154,6 +155,7 @@ export function MeasurementChart({
   to,
   asOf,
   showTitle = true,
+  onInspect,
 }: MeasurementChartProps) {
   const [reading, setReading] = useState<Measurement>()
   const [panelOpen, setPanelOpen] = useState(false)
@@ -178,6 +180,7 @@ export function MeasurementChart({
     const record = records.find((item) => item.recordId === recordId)
     if (!record) return
     opensPanel.current = true
+    onInspect?.(true)
     setReading(record)
     setPanelOpen(true)
   }
@@ -231,6 +234,7 @@ export function MeasurementChart({
             <ZIndexLayer zIndex={DefaultZIndexes.scatter}>
               <MeasurementPoints records={records} name={name} asOf={asOf} onSelect={(group, origin) => {
                 chartOrigin.current = origin
+                onInspect?.(true)
                 if (group.length > 1) setChoices(group)
                 else {
                   setReading(group[0])
@@ -242,7 +246,10 @@ export function MeasurementChart({
         </ChartContainer>
       )}
       {records.length > 0 && (
-        <Select value="" open={choices !== undefined} onOpenChange={(open) => setChoices(open ? records : undefined)} onValueChange={selectReading}>
+        <Select value="" open={choices !== undefined} onOpenChange={(open) => {
+          if (open || !opensPanel.current) onInspect?.(open)
+          setChoices(open ? records : undefined)
+        }} onValueChange={selectReading}>
           <SelectTrigger
             ref={sampleTrigger}
             aria-label={`Consultar muestras de ${name}`}
@@ -272,7 +279,10 @@ export function MeasurementChart({
           </SelectContent>
         </Select>
       )}
-      <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
+      <Sheet open={panelOpen} onOpenChange={open => {
+        onInspect?.(open)
+        setPanelOpen(open)
+      }}>
         {reading && (
           <ReadingDetails
             chassis={chassis}

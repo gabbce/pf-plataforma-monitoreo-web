@@ -1,4 +1,4 @@
-import { useId, type ReactElement } from 'react'
+import { useId, useState, type ReactElement } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -27,10 +27,15 @@ type ReadingPanelProps = {
 
 export function ReadingPanel({
   trigger,
+  onInspect,
   ...details
-}: ReadingPanelProps & { trigger?: ReactElement }) {
+}: ReadingPanelProps & { trigger?: ReactElement; onInspect?: (open: boolean) => void }) {
+  const [pinned, setPinned] = useState<Measurement>()
   return (
-    <Sheet>
+    <Sheet onOpenChange={open => {
+      if (open) setPinned(details.reading)
+      onInspect?.(open)
+    }}>
       <SheetTrigger asChild>
         {trigger ?? (
           <Button variant="link" className="min-h-11 px-0">
@@ -38,7 +43,7 @@ export function ReadingPanel({
           </Button>
         )}
       </SheetTrigger>
-      <ReadingDetails {...details} />
+      <ReadingDetails {...details} reading={pinned ?? details.reading} />
     </Sheet>
   )
 }

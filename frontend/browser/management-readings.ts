@@ -39,6 +39,13 @@ after(async () => {
   await server?.close()
 })
 
+function matchesQuery(item: { definitionId: string; occurredAt: string }, query: URLSearchParams) {
+  const from = query.get('from')
+  const to = query.get('to')
+  return item.definitionId === query.get('definitionId') && (!from || !to ||
+    (Date.parse(item.occurredAt) >= Date.parse(from) && Date.parse(item.occurredAt) < Date.parse(to)))
+}
+
 async function openPage(context: TestContext, hasTouch = false) {
   assert.ok(browser)
   const page = await browser.newPage({ hasTouch })
@@ -59,12 +66,8 @@ async function openPage(context: TestContext, hasTouch = false) {
       if (path === previousPath) return route.fulfill({ json: previous.value })
       if (path === currentPath) return route.fulfill({ json: current.value })
       if (path.endsWith('/measurements/latest')) return route.fulfill({ json: prior ? previousReadings.value : summary })
-      const items = (prior ? previousHistory.value.items : summary.items.map(item => item.measurement)).filter(item => {
-        const from = url.searchParams.get('from')
-        const to = url.searchParams.get('to')
-        return item.definitionId === url.searchParams.get('definitionId') && (!from || !to ||
-          (Date.parse(item.occurredAt) >= Date.parse(from) && Date.parse(item.occurredAt) < Date.parse(to)))
-      })
+      const measurements = prior ? previousHistory.value.items : summary.items.map(item => item.measurement)
+      const items = measurements.filter(item => matchesQuery(item, url.searchParams))
       return route.fulfill({ json: { asOf: current.value.asOf, page: 1, size: 100, total: items.length, items } })
     }
     switch (`${method} ${url.pathname}${url.search}`) {
@@ -283,8 +286,293 @@ test('direct history and selector open the list first without changing the machi
   await page.getByRole('heading', { name: 'Histórico de sesiones' }).waitFor()
 })
 
-test('denial on a later page removes the open sheet and survives navigation after a parallel failure', async context => {
+async function openLiveSummary(context: TestContext) {
   const page = await openPage(context)
+  await page.clock.install({ time: new Date(current.value.asOf) })
+  await openDetail(page)
+  const chart = page.locator('figure[aria-label="Tendencia de RPM del motor"]')
+  await chart.locator('.recharts-dot').waitFor()
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 500)))
+  const requests: URL[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith(machinePath)) requests.push(url)
+  })
+  return { page, chart, requests }
+}
+
+test('a live refresh publishes a complete cut, keeps the chart and preserves the open sample', async context => {
+  const { page, chart, requests } = await openLiveSummary(context)
+  const asOf = '2026-01-15T12:11:03.123456Z'
+  const contact = '2026-01-15T12:11:02Z'
+  const [rpm, coolant] = latestExample.value.items
+  const sample = {
+    ...rpm.measurement, recordId: '00000000-0000-4000-8000-000000000011', value: 950,
+    occurredAt: '2026-01-15T12:10:59Z', receivedAt: contact,
+  }
+  const release = Promise.withResolvers<void>()
+  await page.route(url => url.pathname === machinePath, route =>
+    route.fulfill({ json: { ...machine, lastAuthenticatedContactAt: contact } }))
+  await page.route(url => url.pathname === sessionsPath + '/latest', route =>
+    route.fulfill({ json: { ...current.value, asOf } }))
+  await page.route(url => url.pathname === sessionsPath, route =>
+    route.fulfill({ json: { ...sessions.value, asOf } }))
+  await page.route(url => url.pathname === latestPath, route =>
+    route.fulfill({ json: { asOf, items: [{ ...rpm, measurement: sample }, coolant] } }))
+  const series = currentPath + '/measurements/history'
+  await page.route(url => url.pathname === series, async route => {
+    const query = new URL(route.request().url()).searchParams
+    const isRpm = query.get('definitionId') === rpm.measurement.definitionId
+    if (isRpm) await release.promise
+    const items = isRpm ? [rpm.measurement, sample] : [coolant.measurement]
+    await route.fulfill({ json: { asOf, page: 1, size: 100, total: items.length, items } })
+  })
+  const original = await chart.locator('svg.recharts-surface').first().elementHandle()
+  await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
+  const panel = page.getByRole('dialog')
+  await panel.waitFor()
+  const pending = page.waitForRequest(request => {
+    const url = new URL(request.url())
+    return url.pathname === series && url.searchParams.get('definitionId') === rpm.measurement.definitionId
+  })
+  await page.clock.runFor(3_000)
+  await pending
+  await page.clock.runFor(9_000)
+  assert.equal(requests.filter(url => url.pathname === sessionsPath + '/latest').length, 1)
+  assert.equal(requests.filter(url => url.pathname === machinePath).length, 1)
+  assert.equal(await page.locator('time[datetime="' + contact + '"]').count(), 0)
+  assert.equal(await page.getByText('950', { exact: true }).count(), 0)
+  assert.equal(await chart.locator('.recharts-dot').count(), 1)
+  release.resolve()
+  await page.locator('section[aria-label="Últimas lecturas"]').getByText('950', { exact: true }).waitFor()
+  await page.locator('time[datetime="' + contact + '"]').waitFor()
+  await chart.locator('.recharts-dot').nth(1).waitFor()
+  assert.ok(await original.evaluate(element => element.isConnected))
+  await panel.locator('time[datetime="' + rpm.measurement.occurredAt + '"]').waitFor()
+  const dependent = requests.filter(url => [sessionsPath, latestPath, series].includes(url.pathname))
+  assert.deepEqual(dependent.map(url => url.pathname).sort(), [sessionsPath, latestPath, series, series].sort())
+  assert.ok(dependent.every(url => url.searchParams.get('asOf') === asOf))
+  requests.length = 0
+  await page.clock.runFor(2_999)
+  assert.deepEqual(requests, [])
+  const next = page.waitForRequest(request => new URL(request.url()).pathname === sessionsPath + '/latest')
+  await page.clock.runFor(1)
+  await next
+})
+
+test('without new samples the same cycle follows server activity, age, freshness and late closure', async context => {
+  const { page, chart } = await openLiveSummary(context)
+  const rpm = latestExample.value.items[0]
+  let asOf = current.value.asOf
+  let status = 'IN_PROGRESS'
+  let endedAt: string | null = null
+  await page.route(url => url.pathname.startsWith(machinePath), route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    const session = { ...current.value.session, status, endedAt,
+      durationSeconds: endedAt ? (Date.parse(endedAt) - Date.parse(current.value.session.startedAt)) / 1000 : null }
+    if (pathname === machinePath) return route.fulfill({ json: { ...machine, lastAuthenticatedContactAt: asOf } })
+    if (pathname === sessionsPath + '/latest') return route.fulfill({ json: { asOf, session } })
+    if (searchParams.get('asOf') !== asOf) return route.fulfill({ status: 400 })
+    if (pathname === sessionsPath) return route.fulfill({ json: {
+      ...sessions.value, asOf, items: [session, previous.value.session],
+    } })
+    if (pathname === latestPath) return route.fulfill({ json: { asOf, items: [
+      { ...rpm, freshness: 'UNKNOWN' }, { ...latestExample.value.items[1], freshness: 'STALE' },
+    ] } })
+    const items = latestExample.value.items.map(item => item.measurement).filter(item => matchesQuery(item, searchParams))
+    return route.fulfill({ json: { asOf, items, total: items.length, page: 1, size: 100 } })
+  })
+
+  await chart.locator('g[aria-label^="Explorar muestras"]').press('Enter')
+  const panel = page.getByRole('dialog')
+  await panel.waitFor()
+  // Only the server infers inactivity. Contact and measurement timestamps have different roles.
+  for (const [cut, state, label, age, end] of [
+    ['13:10:59', 'IN_PROGRESS', 'En curso', '61 min 59 s', null],
+    ['13:11:00', 'END_UNCONFIRMED', 'Finalización sin confirmar', '62 min', null],
+    ['13:11:03', 'IN_PROGRESS', 'En curso', '62 min 3 s', null],
+    ['13:11:12', 'FINISHED', 'Finalizada', '62 min 12 s', '13:11:06'],
+  ] as const) {
+    asOf = '2026-01-15T' + cut + 'Z'
+    status = state
+    endedAt = end && '2026-01-15T' + end + 'Z'
+    await page.clock.runFor(3_000)
+    await panel.getByText(age, { exact: true }).waitFor()
+    await page.getByText(label, { exact: true }).waitFor()
+    await page.getByText('Vigencia desconocida', { exact: true }).waitFor()
+    await page.getByText('Desactualizada', { exact: true }).waitFor()
+    assert.equal(await chart.locator('.recharts-dot').count(), 1)
+  }
+})
+
+test('a failed refresh retains the last complete summary until automatic recovery', async context => {
+  const { page, chart } = await openLiveSummary(context)
+  await page.route(url => url.pathname === latestPath, route => route.fulfill({ status: 500 }), { times: 1 })
+  await page.clock.runFor(3_000)
+  const warning = page.getByText(/Actualización pendiente/)
+  await warning.waitFor()
+  assert.ok(await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).isVisible())
+  assert.equal(await chart.locator('.recharts-dot').count(), 1)
+  await page.clock.runFor(3_000)
+  await warning.waitFor({ state: 'hidden' })
+  assert.equal(await chart.locator('.recharts-dot').count(), 1)
+})
+
+async function setHidden(page: Page, hidden: boolean) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: value ? 'hidden' : 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+}
+
+test('hiding cancels a refresh and visibility resumes it immediately, while history stays frozen', async context => {
+  const { page, requests } = await openLiveSummary(context)
+  const release = Promise.withResolvers<void>()
+  await page.route(url => url.pathname === latestPath, async route => {
+    await release.promise
+    await route.fulfill({ status: 403 })
+  }, { times: 1 })
+  const pending = page.waitForRequest(request => new URL(request.url()).pathname === latestPath)
+  await page.clock.runFor(3_000)
+  const held = await pending
+  const cancelled = page.waitForEvent('requestfailed', request => request === held)
+  await setHidden(page, true)
+  release.resolve()
+  await cancelled
+  requests.length = 0
+  await page.clock.runFor(9_000)
+  assert.deepEqual(requests, [])
+  const resumed = page.waitForResponse(response => new URL(response.url()).pathname === latestPath)
+  await setHidden(page, false)
+  assert.equal((await resumed).status(), 200)
+  // Let React complete the lazy route transition before advancing the clock again.
+  await page.clock.resume()
+  await page.getByRole('link', { name: 'Ver historial' }).click()
+  await page.getByRole('link', { name: /Finalizada.*Ver sesión/ }).waitFor()
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 500)))
+  requests.length = 0
+  await page.clock.runFor(9_000)
+  await setHidden(page, true)
+  await setHidden(page, false)
+  assert.deepEqual(requests, [])
+})
+
+async function startNextCycle(page: Page) {
+  const asOf = '2026-01-15T12:12:03Z'
+  const next = {
+    ...current.value.session, startedAt: '2026-01-15T12:12:00Z',
+    workSessionId: '00000000-0000-4000-8000-000000000103',
+  }
+  const ended = {
+    ...current.value.session, status: 'FINISHED', endedAt: '2026-01-15T12:11:30Z', durationSeconds: 390,
+  }
+  await page.route(url => url.pathname.startsWith(sessionsPath), route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (pathname === sessionsPath + '/latest') return route.fulfill({ json: { asOf, session: next } })
+    if (searchParams.get('asOf') !== asOf) return route.fulfill({ status: 400 })
+    if (pathname === sessionsPath) return route.fulfill({ json: {
+      ...sessions.value, asOf, items: [next, ended, previous.value.session], total: 3,
+    } })
+    if (pathname === currentPath) return route.fulfill({ json: { asOf, session: ended } })
+    if (pathname === previousPath) return route.fulfill({ json: { ...previous.value, asOf } })
+    const prior = pathname.startsWith(previousPath)
+    const readings = prior ? previousReadings.value.items : pathname.startsWith(currentPath) ? latestExample.value.items : []
+    if (pathname.endsWith('/latest')) return route.fulfill({ json: { asOf, items: readings } })
+    const measurements = prior ? previousHistory.value.items : readings.map(item => item.measurement)
+    const items = measurements.filter(item => matchesQuery(item, searchParams))
+    return route.fulfill({ json: { asOf, items, total: items.length, page: 1, size: 100 } })
+  })
+}
+
+test('closing a reading keeps the interval editor and its focus through a cycle change', async context => {
+  const { page, chart } = await openLiveSummary(context)
+  await page.getByRole('button', { name: 'Sesión completa', exact: true }).click()
+  const from = page.getByLabel('Desde', { exact: true })
+  const to = page.getByLabel(/Hasta/)
+  await from.fill('2026-01-15T09:10')
+  const end = await to.inputValue()
+  await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
+  await page.getByRole('dialog').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  await page.clock.runFor(100)
+  await from.focus()
+  await startNextCycle(page)
+  await page.clock.runFor(3_000)
+  await page.getByRole('button', { name: 'Ver sesión actual' }).waitFor()
+  assert.equal(await from.inputValue(), '2026-01-15T09:10')
+  assert.equal(await to.inputValue(), end)
+  assert.ok(await from.evaluate(input => input === document.activeElement))
+  await page.getByRole('button', { name: 'Aplicar' }).click()
+  await chart.getByText('Sin mediciones en este período.').waitFor()
+  await page.locator('button:focus').filter({ hasText: 'Intervalo personalizado' }).waitFor()
+})
+
+for (const choice of ['automatic', 'previous', 'interval']) {
+  test('a new empty cycle respects the ' + choice + ' selection', async context => {
+    const { page, chart } = await openLiveSummary(context)
+    const selector = page.getByRole('combobox', { name: 'Elegir sesión' })
+    if (choice === 'automatic') {
+      await chart.locator('g[aria-label^="Explorar muestras"]').focus()
+      await chart.locator('g[aria-label^="Explorar muestras"]:focus').waitFor()
+    } else if (choice === 'previous') {
+      await selector.click()
+      await page.getByRole('option', { name: /Finalizada/ }).click()
+      await page.getByText('Resumen histórico').waitFor()
+    } else if (choice === 'interval') {
+      await page.getByRole('button', { name: 'Sesión completa', exact: true }).click()
+      await page.getByLabel('Desde', { exact: true }).fill('2026-01-15T09:10')
+      await page.getByRole('button', { name: 'Aplicar' }).click()
+      await chart.getByText('Sin mediciones en este período.').waitFor()
+    }
+    await startNextCycle(page)
+    await page.clock.runFor(3_000)
+    if (choice !== 'automatic') {
+      const follow = page.getByRole('button', { name: 'Ver sesión actual' })
+      await follow.waitFor()
+      assert.ok(await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).isVisible())
+      await page.getByText('Finalizada', { exact: true }).waitFor()
+      if (choice === 'interval') {
+        await page.getByRole('button', { name: 'Intervalo personalizado' }).waitFor()
+      } else {
+        await chart.locator('.recharts-dot').waitFor()
+      }
+      await follow.click()
+    }
+    await page.getByText('Sin mediciones en esta sesión.').waitFor()
+    await selector.getByText(/09:12:00/).waitFor()
+    if (choice === 'automatic') assert.ok(await selector.evaluate(control => control === document.activeElement))
+    assert.equal(await page.locator('.recharts-dot').count(), 0)
+    assert.equal(await page.getByRole('button', { name: /Ver detalle/ }).count(), 0)
+  })
+}
+
+test('expiry during refresh clears the session without waiting for a pending series', async context => {
+  const { page } = await openLiveSummary(context)
+  const release = Promise.withResolvers<void>()
+  const pending = page.waitForRequest(request => new URL(request.url()).pathname === currentPath + '/measurements/history')
+  await page.route(url => url.pathname === currentPath + '/measurements/history', async route => {
+    await release.promise
+    await route.fallback()
+  })
+  await page.route(url => url.pathname === latestPath, async route => {
+    await pending
+    await route.fulfill({ status: 401 })
+  })
+  await page.clock.runFor(3_000)
+  try {
+    await page.getByText('La sesión venció. Vuelve a ingresar.', { exact: true }).waitFor()
+    await assertDetailHidden(page)
+  } finally {
+    release.resolve()
+  }
+})
+
+test('denial on a later page removes the open sheet and survives navigation after a parallel failure', { timeout: 15_000 }, async context => {
+  const { page } = await openLiveSummary(context)
+  await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
+  await page.getByRole('dialog').waitFor()
   const release = Promise.withResolvers<void>()
   const second = Promise.withResolvers<void>()
   await page.route(url => url.pathname === currentPath + '/measurements/history', async route => {
@@ -299,10 +587,9 @@ test('denial on a later page removes the open sheet and survives navigation afte
     await release.promise
     await route.fulfill({ status: 403 })
   })
-  await openDetail(page)
+  await page.clock.runFor(3_000)
   await second.promise
-  await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
-  await page.getByRole('dialog').waitFor()
+  assert.ok(await page.getByRole('dialog').isVisible())
   release.resolve()
   await page.getByText('Acceso denegado', { exact: true }).waitFor()
   await assertDetailHidden(page)

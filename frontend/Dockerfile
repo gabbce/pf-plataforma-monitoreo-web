@@ -10,6 +10,7 @@ COPY frontend/index.html frontend/vite.config.ts frontend/tsconfig*.json ./
 COPY frontend/src/ ./src/
 COPY brand/canavesio-logo.svg /app/brand/canavesio-logo.svg
 COPY docs/contratos/web/ejemplos/*.json /app/docs/contratos/web/ejemplos/
+ARG VITE_SESSION_REFRESH_MS
 RUN npm run build
 
 FROM nginx:1.30.7-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3

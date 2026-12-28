@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type Ref } from 'react'
 import { ChevronDown } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -24,36 +24,45 @@ function sessionLabel(session: WorkSession) {
   return session.endedAt ? 'Fin ' + sessionTime(session.endedAt) : 'Inicio sin determinar'
 }
 
-export function SessionSelector({ session, recent, previous, onSelect, onList }: {
+export function SessionSelector({ trigger, session, recent, previous, newCycle, asOf, onSelect, onList }: {
+  trigger: Ref<HTMLButtonElement>
   session: WorkSession
   recent: WorkSession[]
   previous: boolean
+  newCycle: boolean
+  asOf: string
   onSelect: (id: string) => void
   onList: () => void
 }) {
   const choices = recent.slice(0, 3)
   if (!choices.some(item => item.workSessionId === session.workSessionId)) choices.push(session)
   const title = previous ? 'Sesión anterior' : session.status === 'IN_PROGRESS' ? 'Sesión actual' : 'Última sesión'
+  const elapsed = session.status === 'IN_PROGRESS' && session.startedAt
+    ? Math.floor((Date.parse(asOf) - Date.parse(session.startedAt)) / 1000)
+    : null
   const dates = [
     ['Inicio', sessionTime(session.startedAt)],
     ['Fin', session.endedAt ? sessionTime(session.endedAt) : '—'],
-    ['Duración', duration(session.durationSeconds)],
+    elapsed !== null && elapsed >= 0 ? ['Tiempo transcurrido', duration(elapsed)] : ['Duración', duration(session.durationSeconds)],
   ]
 
   return (
     <section aria-label="Sesión de trabajo" className="grid gap-5 rounded-lg bg-muted/60 p-3 md:p-5 xl:grid-cols-2 xl:items-center">
       <div className="grid gap-2">
+        {newCycle && <p role="status" className="text-sm font-medium">Comenzó una nueva sesión de trabajo.</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-2">
           <h2 className="text-sm font-semibold">Sesión de trabajo</h2>
           {previous && recent.length > 0 && (
             <Button variant="link" className="min-h-11 p-0" onClick={() => onSelect(recent[0].workSessionId)}>
-              {recent[0].status === 'IN_PROGRESS' ? 'Volver a la actual' : 'Volver a la última'}
+              {recent[0].status === 'IN_PROGRESS'
+                ? newCycle ? 'Ver sesión actual' : 'Volver a la actual'
+                : 'Volver a la última'}
             </Button>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Select value={session.workSessionId} onValueChange={id => id === 'list' ? onList() : onSelect(id)}>
-            <SelectTrigger aria-label="Elegir sesión" className="min-h-11 w-full bg-background text-xs sm:w-80 sm:text-sm">
+            <SelectTrigger ref={trigger} aria-label="Elegir sesión" className="min-h-11 w-full bg-background text-xs sm:w-80 sm:text-sm">
               <SelectValue>{title} · {sessionLabel(session)}</SelectValue>
             </SelectTrigger>
             <SelectContent position="popper" align="start" className="max-w-[calc(100vw-2rem)]">
@@ -85,17 +94,19 @@ export function SessionSelector({ session, recent, previous, onSelect, onList }:
   )
 }
 
-export function SessionPeriod({ session, asOf, range, onApply }: {
+export function SessionPeriod({ session, asOf, range, onApply, onEditing }: {
   session: WorkSession
   asOf: string
   range?: Interval
   onApply: (interval?: Interval) => void
+  onEditing: (open: boolean) => void
 }) {
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState<Interval>()
   const [error, setError] = useState('')
   const trigger = useRef<HTMLButtonElement>(null)
   function close() {
-    setEditing(false)
+    setEditing(undefined)
+    onEditing(false)
     setError('')
     trigger.current?.focus()
   }
@@ -107,8 +118,12 @@ export function SessionPeriod({ session, asOf, range, onApply }: {
     <div className="grid gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold"><span>Tendencias</span><span className="hidden sm:inline"> de la sesión</span></h2>
-        <Button ref={trigger} variant="outline" className="min-h-11" aria-expanded={editing}
-          onClick={() => editing ? close() : setEditing(true)}>
+        <Button ref={trigger} variant="outline" className="min-h-11" aria-expanded={Boolean(editing)}
+          onClick={() => {
+            if (editing) return close()
+            onEditing(true)
+            setEditing(range ?? { from: Date.parse(session.startedAt ?? ''), to: Date.parse(session.endedAt ?? asOf) })
+          }}>
           {range ? 'Intervalo personalizado' : 'Sesión completa'} <ChevronDown />
         </Button>
       </div>
@@ -136,11 +151,11 @@ export function SessionPeriod({ session, asOf, range, onApply }: {
           <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             <label className="grid min-w-0 gap-1 text-sm">Desde
               <Input className="min-h-11" type="datetime-local" step="any" name="from" required
-                defaultValue={range ? formatDateInput(range.from, true) : session.startedAt ? formatDateInput(Date.parse(session.startedAt), true) : ''} />
+                defaultValue={Number.isFinite(editing.from) ? formatDateInput(editing.from, true) : ''} />
             </label>
             <label className="grid min-w-0 gap-1 text-sm">Hasta · exclusivo
               <Input className="min-h-11" type="datetime-local" step="any" name="to" required
-                defaultValue={formatDateInput(range?.to ?? Date.parse(session.endedAt ?? asOf), true)} />
+                defaultValue={formatDateInput(editing.to, true)} />
             </label>
           </div>
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p>

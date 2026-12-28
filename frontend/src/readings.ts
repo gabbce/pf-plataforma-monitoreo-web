@@ -85,14 +85,19 @@ export function qualityLabel(quality: string) {
   }
 }
 
-export function compareReadings(left: Measurement, right: Measurement) {
-  const timeOrder = Date.parse(left.occurredAt) - Date.parse(right.occurredAt)
+export function compareInstants(left: string, right: string) {
+  const timeOrder = Date.parse(left) - Date.parse(right)
   if (timeOrder !== 0) return timeOrder
   // Distinct UTC occurrences may share a JavaScript millisecond.
   const fraction = (instant: string) => (instant.match(/\.(\d+)Z$/)?.[1] ?? '').padEnd(9, '0')
-  const a = fraction(left.occurredAt)
-  const b = fraction(right.occurredAt)
-  if (a !== b) return a < b ? -1 : 1
+  const a = fraction(left)
+  const b = fraction(right)
+  return a === b ? 0 : a < b ? -1 : 1
+}
+
+export function compareReadings(left: Measurement, right: Measurement) {
+  const order = compareInstants(left.occurredAt, right.occurredAt)
+  if (order !== 0) return order
   if (left.recordId === right.recordId) return 0
   return left.recordId < right.recordId ? -1 : 1
 }

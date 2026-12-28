@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useMatch, useNavigate } from 'react-router'
 
 import { MachineBreadcrumb } from '@/components/app-layout'
@@ -8,7 +8,9 @@ import { SessionPeriod, SessionSelector } from '@/components/session-controls'
 import { Button } from '@/components/ui/button'
 import { formatMeasurementTime, toChartSamples } from '@/readings'
 import { useQuery } from '@/use-query'
-import { loadSeries, sessionDomain, sessionSource, type SessionSource } from '@/work-sessions'
+import { useSessionRefresh } from '@/use-session-refresh'
+import type { SessionSelection } from '@/session-refresh'
+import { sessionDomain, sessionSource, type SessionSource } from '@/work-sessions'
 import type { Interval, Machine, WebError } from '@/web-data'
 import type { ListSelection } from '@/views/session-history-view'
 
@@ -24,14 +26,21 @@ export function MachineCatalogView(props: Props) {
 }
 
 function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onDenied: (error: WebError) => void }) {
-  const { chassis, definitions, lastAuthenticatedContactAt } = machine
+  const { chassis } = machine
   const api = useMemo(() => source ?? sessionSource(chassis), [source, chassis])
   const path = '/maquinas/' + encodeURIComponent(chassis)
   const history = useMatch('/maquinas/:chassis/historico/:workSessionId?')
   const navigate = useNavigate()
-  const [selected, setSelected] = useState<string>()
-  const [range, setRange] = useState<Interval>()
+  const [selection, setSelection] = useState<SessionSelection>({})
   const [origins, setOrigins] = useState<Record<string, ListSelection>>({})
+  const selector = useRef<HTMLButtonElement>(null)
+  const sessionContent = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    return () => {
+      // A new cycle may have no samples and therefore no chart to receive focus.
+      if (node.contains(document.activeElement)) selector.current?.focus({ preventScroll: true })
+    }
+  }, [])
 
   useEffect(() => {
     if (history) return
@@ -46,51 +55,44 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
     return () => window.removeEventListener('keydown', onKey)
   }, [history, navigate, path])
 
+  const { view, displayed, error, retry, inspect, edit, release } =
+    useSessionRefresh(api, machine, selection, Boolean(history), !source, onDenied)
+  const direct = useQuery(history && !view ? api.latest : undefined)
+  const directError = direct.state.status === 'error' ? direct.state.error : undefined
+  useEffect(() => {
+    if (directError?.status === 401 || directError?.status === 403) onDenied(directError)
+  }, [directError, onDenied])
+
+  const { definitions, lastAuthenticatedContactAt } = view?.machine ?? machine
+  const { asOf, latest, session, recent, readings, series } = view ?? {}
+  const { range } = displayed
+  const previous = session?.workSessionId !== latest?.workSessionId
+  const newCycle = previous && displayed.latestWhenSelected !== latest?.workSessionId
+  const domain = session && series && asOf ? range ?? sessionDomain(session, asOf, series) : undefined
+
   function select(id: string) {
-    setSelected(id)
-    setRange(undefined)
+    release()
+    setSelection(id === latest?.workSessionId ? {} : { id, latestWhenSelected: latest?.workSessionId })
   }
 
-  const latest = useQuery(api.latest)
-  const snapshot = latest.state.status === 'success' ? latest.state.data : undefined
-  const asOf = snapshot?.asOf
-  const current = snapshot?.session
-  const id = selected ?? current?.workSessionId
-  const previous = id !== current?.workSessionId
-  const readList = useCallback((signal: AbortSignal) => api.list(asOf!, 1, signal), [api, asOf])
-  const list = useQuery(!history && asOf && current ? readList : undefined)
-  const readDetail = useCallback((signal: AbortSignal) => api.detail(id!, asOf!, signal), [api, id, asOf])
-  const detail = useQuery(!history && id && asOf && previous ? readDetail : undefined)
-  const session = previous ? (detail.state.status === 'success' ? detail.state.data : undefined) : current
-  const readSummary = useCallback((signal: AbortSignal) => api.summary(id!, asOf!, signal), [api, id, asOf])
-  const summary = useQuery(!history && session && asOf ? readSummary : undefined)
-  const readSeries = useCallback((signal: AbortSignal) =>
-    loadSeries(api, session!, asOf!, definitions.map(d => d.definitionId), range, signal),
-  [api, session, asOf, definitions, range])
-  const trends = useQuery(!history && session && asOf ? readSeries : undefined)
+  function apply(range?: Interval) {
+    release()
+    setSelection(range || previous
+      ? { id: session?.workSessionId, range, latestWhenSelected: displayed.latestWhenSelected ?? session?.workSessionId }
+      : {})
+  }
 
-  const failures = [latest, list, detail, summary, trends].flatMap(query =>
-    query.state.status === 'error' ? [{ error: query.state.error, retry: query.retry }] : [])
-  const denied = failures.find(({ error }) => error.status === 401 || error.status === 403)
-  const denial = denied?.error
-  useEffect(() => {
-    if (denial) onDenied(denial)
-  }, [denial, onDenied])
-  if (denial) return null
-
-  const pageData = list.state.status === 'success' ? list.state.data : undefined
-  const readings = summary.state.status === 'success' ? summary.state.data : undefined
-  const series = trends.state.status === 'success' ? trends.state.data : undefined
-  const domain = session && series && asOf ? range ?? sessionDomain(session, asOf, series) : undefined
-  const issue = failures[0]
-  const feedback = issue && <QueryError error={issue.error} onRetry={issue.retry} onExpire={onExpire} />
-  const noSessions = current === null && <EmptyStatus>Esta máquina aún no tiene sesiones de trabajo.</EmptyStatus>
+  function hold(open: boolean) {
+    inspect(open ? session?.workSessionId : undefined)
+  }
 
   if (history) {
-    if (!asOf) return feedback ?? <LoadingStatus>Cargando sesiones…</LoadingStatus>
+    const cut = asOf ?? (direct.state.status === 'success' ? direct.state.data.asOf : undefined)
+    if (directError) return <QueryError error={directError} onRetry={direct.retry} onExpire={onExpire} />
+    if (!cut) return <LoadingStatus>Cargando sesiones…</LoadingStatus>
     return (
       <Suspense fallback={<LoadingStatus>Cargando histórico…</LoadingStatus>}>
-        <SessionHistoryView machine={machine} api={api} initialCut={asOf} sessionId={history.params.workSessionId?.toLowerCase()}
+        <SessionHistoryView machine={view?.machine ?? machine} api={api} initialCut={cut} sessionId={history.params.workSessionId?.toLowerCase()}
           origins={origins} remember={(key, entry) => setOrigins(previous => ({ ...previous, [key]: entry }))}
           onDenied={onDenied} onExpire={onExpire} />
       </Suspense>
@@ -112,21 +114,28 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
         </p>
       </div>
 
-      {session && pageData && (
-        <SessionSelector session={session} recent={pageData.items} previous={previous} onSelect={select}
+      {view && error && (
+        <p role="status" className="rounded-md border border-amber-600 bg-amber-50 p-3 text-sm text-amber-950">
+          Actualización pendiente. Se conserva la última consulta disponible. Se reintentará automáticamente.
+        </p>
+      )}
+      {session && recent && asOf && (
+        <SessionSelector trigger={selector} session={session} recent={recent} previous={previous}
+          newCycle={newCycle} asOf={asOf} onSelect={select}
           onList={() => void navigate(path + '/historico')} />
       )}
-      {noSessions || (
-        <section aria-label="Últimas lecturas" className="grid min-w-0 gap-4">
-          {feedback}
+      {session === null ? <EmptyStatus>Esta máquina aún no tiene sesiones de trabajo.</EmptyStatus> : (
+        <section aria-label="Últimas lecturas" aria-busy={displayed !== selection && !error} className="grid min-w-0 gap-4">
+          {error && !view && <QueryError error={error} onRetry={retry} onExpire={onExpire} />}
           {(previous || session?.status === 'FINISHED') && <h2 className="text-lg font-semibold">Resumen histórico</h2>}
-          {!readings && (issue ? <ul>{definitions.map(d => <li key={d.definitionId}>{d.name}</li>)}</ul>
+          {!readings && (error ? <ul>{definitions.map(d => <li key={d.definitionId}>{d.name}</li>)}</ul>
             : <LoadingStatus>Cargando últimas lecturas…</LoadingStatus>)}
           {readings && !readings.items.length && <EmptyStatus>Sin mediciones en esta sesión.</EmptyStatus>}
           {session && asOf && (
-            <div key={session.workSessionId} className="grid min-w-0 gap-6 md:grid-cols-2 lg:gap-x-12">
+            <div key={session.workSessionId} ref={sessionContent} className="grid min-w-0 gap-6 md:grid-cols-2 lg:gap-x-12">
               <div className="md:col-span-2 md:row-start-2 md:border-t md:pt-5">
-                <SessionPeriod session={session} asOf={asOf} range={range} onApply={setRange} />
+                <SessionPeriod session={session} asOf={asOf} range={range} onApply={apply}
+                  onEditing={open => edit(open ? session.workSessionId : undefined)} />
               </div>
               {definitions.map((definition, index) => {
                 const { definitionId, name, unit } = definition
@@ -137,13 +146,13 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
                     <div className="md:row-start-1">
                       {readings && (
                         <ReadingSummary definition={definition} reading={readings.items.find(item => item.measurement.definitionId === definitionId)}
-                          chassis={chassis} asOf={Date.parse(asOf)} heading="h3" showAllStatuses />
+                          chassis={chassis} asOf={Date.parse(asOf)} heading="h3" showAllStatuses onInspect={hold} />
                       )}
                     </div>
                     {series && domain && (
                       <div className="min-w-0 md:row-start-3">
                         <Suspense fallback={<LoadingStatus>Cargando gráfico…</LoadingStatus>}>
-                          <MeasurementChart key={domain.from + ':' + domain.to}
+                          <MeasurementChart onInspect={hold}
                             chassis={chassis} name={name} unit={unit} samples={toChartSamples(series[index], visibleGaps)}
                             from={domain.from} to={domain.to} asOf={Date.parse(asOf)} />
                         </Suspense>
@@ -152,7 +161,6 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
                   </div>
                 )
               })}
-              {!series && !issue && <LoadingStatus>Cargando tendencias…</LoadingStatus>}
             </div>
           )}
         </section>
