@@ -7,7 +7,7 @@ import {
   type WebDataSource,
 } from './web-data.ts'
 
-async function request(
+export async function request(
   path: string,
   signal: AbortSignal,
   expected: 200 | 204 = 200,
@@ -23,7 +23,7 @@ async function request(
     credentials: 'same-origin',
   })
   if (response.status !== expected) {
-    throw new WebError(response.status === 401 || response.status === 403 ? response.status : 500)
+    throw new WebError(response.status === 401 || response.status === 403 || response.status === 404 ? response.status : 500)
   }
   return response
 }

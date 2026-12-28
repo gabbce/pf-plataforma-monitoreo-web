@@ -36,6 +36,10 @@ export function QueryError({
 }) {
   if (error.status === 401) return <ExpiredSession onExpire={onExpire} />
 
+  if (error.status === 404) {
+    return <Alert><AlertTitle>La información solicitada ya no está disponible.</AlertTitle></Alert>
+  }
+
   if (error.status === 403) {
     return (
       <Alert variant="destructive">

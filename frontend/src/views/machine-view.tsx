@@ -62,7 +62,7 @@ function RecentTrend({
       chassis={chassis}
       name={name}
       unit={unit}
-      samples={toChartSamples(state.data.items, source.knownGaps(definitionId))}
+      samples={toChartSamples(state.data.items, source.knownGaps(definitionId).filter(t => t >= from && t < to))}
       from={from}
       to={to}
       asOf={Date.parse(state.data.asOf)}

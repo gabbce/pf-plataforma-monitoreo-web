@@ -7,23 +7,30 @@ import { formatDateInput } from '@/readings'
 import { useQuery } from '@/use-query'
 import { recentInterval, type LatestReadings, type Machine, type WebDataSource } from '@/web-data'
 import type { HistorySelection } from '@/views/history-view'
+import type { SessionSource } from '@/work-sessions'
+import { MachineCatalogView } from '@/views/machine-catalog-view'
 
 const MachineView = lazy(() => import('@/views/machine-view'))
 const HistoryView = lazy(() => import('@/views/history-view'))
 
-export function MachineWorkspace({ source, onExpire }: { source: WebDataSource; onExpire: () => void }) {
+export function MachineWorkspace({ source, sessions, onExpire }: {
+  source: WebDataSource; sessions?: SessionSource; onExpire: () => void
+}) {
   const { chassis = '' } = useParams()
   const load = useCallback(async (signal: AbortSignal) => {
     const machine = await source.machine(chassis, signal)
-    const latest = await source.latest(chassis, signal)
+    const latest = sessions ? undefined : await source.latest(chassis, signal)
     return { machine, latest }
-  }, [chassis, source])
+  }, [chassis, source, sessions])
   const { state, retry } = useQuery(load)
 
   if (state.status === 'loading') return <LoadingStatus>Cargando máquina…</LoadingStatus>
   if (state.status === 'error') return <QueryError error={state.error} onRetry={retry} onExpire={onExpire} />
 
-  return <MachineRoutes key={chassis} {...state.data} source={source} onExpire={onExpire} />
+  if (sessions) {
+    return <MachineCatalogView key={chassis} machine={state.data.machine} source={sessions} onExpire={onExpire} />
+  }
+  return <MachineRoutes key={chassis} machine={state.data.machine} latest={state.data.latest!} source={source} onExpire={onExpire} />
 }
 
 function MachineRoutes({

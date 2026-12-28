@@ -3,8 +3,8 @@
 La aplicación web se inicializó con create-vite 9.3.4 y la plantilla oficial
 React con TypeScript. La base incluye acceso, máquinas autorizadas,
 detalle de máquina e histórico en el modo local de escenarios. La
-compilación estándar integra el acceso y el catálogo de Gestión y las
-últimas lecturas de Registros mediante el entorno Compose central.
+compilación estándar integra el acceso y el catálogo de Gestión, el listado
+de sesiones, la ficha y las tendencias de Registros mediante Compose.
 Consulta la [guía del frontend](../docs/guia-frontend.md) para recorrer
 las vistas, verificar la base y mantener sus componentes y referencias.
 
@@ -82,11 +82,16 @@ Usa el identificador y la contraseña ficticios de
 La sesión de prueba dura hasta cerrar sesión o recargar la página. El
 ingreso y las consultas se resuelven en memoria.
 
-Sin parámetro se activa el recorrido normal. Agrega `?scenario=` con una
+Sin parámetro se conserva el recorrido inicial por períodos fijos. Para la
+ficha por sesión usa `/?scenario=sessions#/`. Agrega `?scenario=` con una
 de estas variantes antes del fragmento `#` de la URL.
 
 | Variante | Comportamiento |
 | --- | --- |
+| `sessions` | La sesión actual no tiene mediciones. La anterior tiene una única lectura de 0 rpm en el cierre. |
+| `finished` | La última sesión ya finalizó. |
+| `unconfirmed` | La finalización de la última sesión sigue sin confirmar. |
+| `no-sessions` | Hay máquina autorizada sin sesiones conocidas. |
 | `loading` | La carga permanece visible durante las consultas. |
 | `empty-machines` | El ingreso muestra una lista sin máquinas autorizadas. |
 | `denied` | Abrir la máquina muestra acceso denegado. |

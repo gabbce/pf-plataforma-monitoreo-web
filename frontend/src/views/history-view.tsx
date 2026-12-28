@@ -134,7 +134,8 @@ export default function HistoryView({
               chassis={chassis}
               name={definition.name}
               unit={definition.unit}
-              samples={toChartSamples(state.data.items, source.knownGaps(definition.definitionId))}
+              samples={toChartSamples(state.data.items, source.knownGaps(definition.definitionId)
+                .filter(t => t >= applied.from && t < applied.to))}
               from={applied.from}
               to={applied.to}
               asOf={Date.parse(state.data.asOf)}

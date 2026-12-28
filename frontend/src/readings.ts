@@ -39,6 +39,18 @@ export function formatMeasurementTime(instant: string, precise = false) {
   return (precise ? preciseDateTime : dateTime).format(Date.parse(instant))
 }
 
+export function sessionTime(value: string | null) {
+  return value ? formatMeasurementTime(value, true) : 'Sin determinar'
+}
+
+export function duration(seconds: number | null) {
+  if (seconds === null) return 'Sin determinar'
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  return [hours && hours + ' h', minutes && minutes + ' min', seconds % 60 && seconds % 60 + ' s']
+    .filter(Boolean).join(' ') || '0 s'
+}
+
 export function formatAge(occurredAt: string, asOf: number) {
   const seconds = Math.floor((asOf - Date.parse(occurredAt)) / 1000)
 
@@ -76,6 +88,11 @@ export function qualityLabel(quality: string) {
 export function compareReadings(left: Measurement, right: Measurement) {
   const timeOrder = Date.parse(left.occurredAt) - Date.parse(right.occurredAt)
   if (timeOrder !== 0) return timeOrder
+  // Distinct UTC occurrences may share a JavaScript millisecond.
+  const fraction = (instant: string) => (instant.match(/\.(\d+)Z$/)?.[1] ?? '').padEnd(9, '0')
+  const a = fraction(left.occurredAt)
+  const b = fraction(right.occurredAt)
+  if (a !== b) return a < b ? -1 : 1
   if (left.recordId === right.recordId) return 0
   return left.recordId < right.recordId ? -1 : 1
 }
@@ -98,21 +115,22 @@ export function freshnessLabel(freshness: string) {
   }
 }
 
-export function formatDateInput(timestamp: number) {
+export function formatDateInput(timestamp: number, precise = false) {
   const parts = dateTime.formatToParts(timestamp)
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value
 
-  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`
+  const seconds = precise ? new Date(timestamp).toISOString().slice(16, 23).replace(/\.000$/, '') : ''
+  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}${seconds}`
 }
 
 export function parseDateInput(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:[0-5]\d(\.\d{1,3})?)?$/.test(value)) return null
 
   const guess = Date.parse(`${value}Z`)
   if (!Number.isFinite(guess)) return null
 
   // Interpret the wall-clock input in the same time zone used for display.
-  const difference = guess - Date.parse(`${formatDateInput(guess)}Z`)
+  const difference = guess - Date.parse(`${formatDateInput(guess, true)}Z`)
   const timestamp = guess + difference
-  return formatDateInput(timestamp) === value ? timestamp : null
+  return formatDateInput(timestamp) === value.slice(0, 16) ? timestamp : null
 }

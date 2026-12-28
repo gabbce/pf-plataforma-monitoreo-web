@@ -109,8 +109,6 @@ export function ManagementApp() {
         description="Selecciona una máquina para consultar su ficha."
       />
     )
-  } else if (history) {
-    content = <Navigate to={`/maquinas/${encodeURIComponent(state.data.machine.chassis)}`} replace />
   } else {
     content = <MachineCatalogView key={chassis} machine={state.data.machine} onExpire={onExpire} />
   }

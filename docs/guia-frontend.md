@@ -1,8 +1,8 @@
 # Guía del frontend
 
 La compilación estándar permite ingresar, consultar las máquinas autorizadas
-y ver sus últimas lecturas. El modo local de escenarios incluye también
-tendencias e histórico. Los escenarios usan los [ejemplos del contrato web](contratos/web/ejemplos/)
+y ver el resumen y las tendencias de una sesión de trabajo. El modo local
+de escenarios usa los [ejemplos del contrato web](contratos/web/ejemplos/)
 y los [criterios aprobados de las interfaces](diseno/interfaces-p1.md).
 El [README del frontend](../frontend/README.md#requisitos) indica las
 versiones de Node.js y npm.
@@ -10,7 +10,7 @@ versiones de Node.js y npm.
 Los escenarios de períodos fijos corresponden a la base visual inicial.
 El [contrato de sesiones de trabajo](contratos/sesiones/README.md) describe
 la consulta de P1-06. La [referencia visual por sesiones](diseno/interfaces-p1.md#refinamiento-de-p1-06)
-está aprobada y queda pendiente su integración en la aplicación.
+incluye también el detalle histórico y la actualización periódica previstos en pasos posteriores.
 
 ## Instalar y ejecutar
 
@@ -36,12 +36,31 @@ cargar la máquina ficticia y las cuentas de prueba. Abre
 aplicación y deriva `/api/v1` a Gateway. Gestión valida la sesión y los
 permisos. El navegador administra las cookies.
 
-La ficha muestra el chasis, el último contacto autenticado y las últimas
-lecturas de RPM y temperatura del refrigerante que Registros devuelve.
-«Ver detalle» muestra la ocurrencia y la recepción en hora de Argentina,
-la antigüedad respecto del corte de consulta y el contexto del registro.
-La ficha indica cuándo faltan lecturas y permite reintentar si la consulta
-falla. El historial conectado a Registros corresponde a P1-06.
+Para ver mediciones, ejecuta el [simulador de Station por ciclos](../infrastructure/auxiliary/README.md#ciclos-de-alimentación-y-sesiones-de-trabajo).
+La ficha abre la sesión actual o la última conocida. Si no hay ciclos
+visibles, los originales sin identidad de sesión quedan fuera de esta vista.
+El contacto autenticado corresponde a la máquina. El resumen conserva la
+última lectura de cada variable del ciclo seleccionado, incluso si es inválida.
+
+Elige una sesión reciente o abre «Ver historial» con el enlace o la tecla H.
+«Ver todas las sesiones» conduce al mismo listado. «Volver al resumen»
+conserva la selección y su intervalo. «Ver en la ficha» abre el ciclo elegido
+completo. La búsqueda por fecha y el detalle histórico con tabla corresponden
+a la consulta avanzada de [#44](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/44).
+
+«Sesión completa» incluye las lecturas que coinciden con el cierre.
+Al editar el intervalo, introduce las dos fechas en hora argentina. El inicio
+se incluye y el fin se excluye. Solo cambian las tendencias. El cliente
+reutiliza el corte UTC del servidor en el resumen, las dos series y todas
+sus páginas. Para tomar un corte nuevo, vuelve a abrir la máquina o recarga.
+La ficha no calcula la vigencia ni deduce ausencias por distancia entre puntos.
+
+Posa el puntero sobre una muestra para leer su detalle. Con clic o toque
+abre el panel y, si varias muestras comparten la zona, elige una.
+También puedes usar las flechas y pulsar Intro en el gráfico o elegir
+«Consultar muestras». Escape cierra el panel y devuelve el foco al origen.
+Un error recuperable permite reintentar. Ante sesión vencida o pérdida
+de permiso se retira el contenido de la máquina.
 
 ## Recorrido local con escenarios
 
@@ -111,7 +130,10 @@ directo denegado. Tras cerrar sesión, verifica que Atrás, recargar o abrir
 `/#/maquinas/000123` soliciten el ingreso. Confirma que el contacto nulo
 se muestra como «Sin contacto registrado».
 
-En el modo de escenarios, verifica los siguientes recorridos.
+En el modo de escenarios, usa `sessions` para alternar entre un ciclo vacío y
+una lectura única de cero en el cierre. Comprueba también `no-sessions`,
+`finished` y `unconfirmed`. Los siguientes recorridos corresponden a la
+base inicial por períodos fijos.
 
 | Recorrido | Comprobación esperada |
 | --- | --- |

@@ -6,11 +6,12 @@ import { AccessView } from '@/views/access-view'
 import { MachinesView } from '@/views/machines-view'
 import { MachineWorkspace } from '@/views/machine-workspace'
 import { createDemoDataSource } from '@/scenarios/demo-data'
+import { sessionScenario } from '@/scenarios/session-data'
 
 export default function ScenarioApp() {
-  const [source] = useState(() => createDemoDataSource(
-    new URLSearchParams(window.location.search).get('scenario'),
-  ))
+  const scenario = new URLSearchParams(window.location.search).get('scenario')
+  const [source] = useState(() => createDemoDataSource(scenario))
+  const [sessions] = useState(() => sessionScenario(scenario))
   const [session, setSession] = useState<'signed-out' | 'active' | 'expired'>('signed-out')
   const active = session === 'active'
   const expire = useCallback(() => setSession('expired'), [])
@@ -24,7 +25,7 @@ export default function ScenarioApp() {
         <Route path="maquinas" element={active ? <MachinesView source={source} onExpire={expire} /> : (
           <Navigate to="/" replace />
         )} />
-        <Route path="maquinas/:chassis/*" element={active ? <MachineWorkspace source={source} onExpire={expire} /> : (
+        <Route path="maquinas/:chassis/*" element={active ? <MachineWorkspace source={source} sessions={sessions} onExpire={expire} /> : (
           <Navigate to="/" replace />
         )} />
         <Route path="*" element={<Navigate to="/" replace />} />
