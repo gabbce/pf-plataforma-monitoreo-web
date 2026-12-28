@@ -1,5 +1,5 @@
 import { request } from './management-data.ts'
-import { collectHistory, WebError, type HistoryPage, type Interval, type LatestReadings } from './web-data.ts'
+import { collectHistory, WebError, type HistoryPage, type HistoryResult, type Interval, type LatestReadings } from './web-data.ts'
 import { compareReadings, parseDateInput, type Measurement } from './readings.ts'
 
 export type WorkSession = {
@@ -14,7 +14,7 @@ export type SessionPage = Omit<HistoryPage, 'items'> & { items: WorkSession[] }
 export type SessionSnapshot = { asOf: string; session: WorkSession | null }
 export type SessionSource = {
   latest(signal: AbortSignal): Promise<SessionSnapshot>
-  list(asOf: string, page: number, signal: AbortSignal): Promise<SessionPage>
+  list(asOf: string | undefined, page: number, signal: AbortSignal, range?: Interval): Promise<SessionPage>
   detail(id: string, asOf: string, signal: AbortSignal): Promise<WorkSession>
   summary(id: string, asOf: string, signal: AbortSignal): Promise<LatestReadings>
   series(id: string, asOf: string, definition: string, range: Interval | undefined, signal: AbortSignal): Promise<Measurement[]>
@@ -37,9 +37,14 @@ export function sessionSource(chassis: string): SessionSource {
 
   return {
     latest: signal => get<SessionSnapshot>('/latest', signal),
-    async list(asOf, page, signal) {
-      const result = await get<SessionPage>('', signal, { asOf, page: String(page) })
-      if (result.page !== page || result.size < 1 || result.total < result.items.length) throw new WebError(500)
+    async list(asOf, page, signal, range) {
+      const params: Record<string, string> = { page: String(page), ...rangeParams(range) }
+      if (asOf) params.asOf = asOf
+      const result = await get<SessionPage>('', signal, params)
+      if (result.page !== page || !Number.isSafeInteger(result.size) || result.size < 1 ||
+        !Number.isSafeInteger(result.total) || result.total < 0 ||
+        result.items.length !== Math.max(0, Math.min(result.size, result.total - (page - 1) * result.size)) ||
+        new Set(result.items.map(item => item.workSessionId)).size !== result.items.length) throw new WebError(500)
       return result
     },
     async detail(id, asOf, signal) {
@@ -49,12 +54,7 @@ export function sessionSource(chassis: string): SessionSource {
     },
     summary: (id, asOf, signal) => get<LatestReadings>(sessionPath(id) + '/measurements/latest', signal, { asOf }),
     async series(id, asOf, definitionId, range, signal) {
-      const params: Record<string, string> = { definitionId, asOf, size: '100' }
-      // A complete session includes samples at endedAt. Only explicit ranges are half-open.
-      if (range) {
-        params.from = new Date(range.from).toISOString()
-        params.to = new Date(range.to).toISOString()
-      }
+      const params = { definitionId, asOf, size: '100', ...rangeParams(range) }
       const { items } = await collectHistory(page => {
         signal.throwIfAborted()
         return get<HistoryPage>(sessionPath(id) + '/measurements/history', signal, { ...params, page: String(page) })
@@ -68,6 +68,33 @@ export function sessionSource(chassis: string): SessionSource {
       return items
     },
   }
+}
+
+// Complete sessions include samples at endedAt. Only explicit ranges are half-open.
+function rangeParams(range?: Interval): Record<string, string> {
+  return range ? { from: new Date(range.from).toISOString(), to: new Date(range.to).toISOString() } : {}
+}
+
+export function sessionDates(start: string, end: string): Interval | string | undefined {
+  if (!start && !end) return undefined
+  const from = parseDateInput(start + 'T00:00')
+  const last = parseDateInput(end + 'T00:00')
+  if (from === null || last === null) return 'Completá ambas fechas o dejá las dos vacías.'
+  if (last < from) return 'La fecha final no puede ser anterior a la inicial.'
+  // Advance the calendar day before interpreting midnight in Argentina.
+  const next = new Date(end + 'T00:00Z')
+  next.setUTCDate(next.getUTCDate() + 1)
+  const to = parseDateInput(next.toISOString().split('T')[0] + 'T00:00')
+  return to === null ? 'La fecha final no es válida.' : { from, to }
+}
+
+export function tableResults(items: Measurement[], asOf: string): HistoryResult {
+  const size = 20
+  const pages: HistoryPage[] = []
+  for (let i = 0; i < items.length; i += size) {
+    pages.push({ asOf, page: pages.length + 1, size, total: items.length, items: items.slice(i, i + size) })
+  }
+  return { asOf, total: items.length, items, pages }
 }
 
 export function sessionInterval(start: string, end: string, session: WorkSession, asOf: string): Interval | string {

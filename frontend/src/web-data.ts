@@ -76,14 +76,16 @@ export async function collectHistory(
 ): Promise<HistoryResult> {
   const first = await readPage(1, asOf)
   if (!Number.isSafeInteger(first.total) || first.total < 0 || !Number.isInteger(first.size) ||
-    first.size < 1 || first.page !== 1 || (asOf && first.asOf !== asOf)) {
+    first.size < 1 || first.page !== 1 || first.items.length !== Math.min(first.size, first.total) ||
+    (asOf && first.asOf !== asOf)) {
     throw new WebError(500)
   }
   const pageCount = Math.max(1, Math.ceil(first.total / first.size))
   const pages = [first]
   for (let page = 2; page <= pageCount; page++) {
     const next = await readPage(page, first.asOf)
-    if (next.asOf !== first.asOf || next.page !== page || next.size !== first.size || next.total !== first.total) {
+    if (next.asOf !== first.asOf || next.page !== page || next.size !== first.size || next.total !== first.total ||
+      next.items.length !== Math.min(first.size, first.total - (page - 1) * first.size)) {
       throw new WebError(500)
     }
     pages.push(next)

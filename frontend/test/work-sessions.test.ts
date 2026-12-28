@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { compareReadings, duration, formatDateInput, parseDateInput, toChartSamples } from '../src/readings.ts'
-import { loadSeries, sessionDomain, sessionInterval, sessionSource, type WorkSession } from '../src/work-sessions.ts'
+import { loadSeries, sessionDates, sessionDomain, sessionInterval, sessionSource, tableResults, type WorkSession } from '../src/work-sessions.ts'
 import { WebError } from '../src/web-data.ts'
 import detail from '../../docs/contratos/web/ejemplos/work-session-detail.json' with { type: 'json' }
 import page from '../../docs/contratos/web/ejemplos/work-session-history.json' with { type: 'json' }
@@ -12,6 +12,63 @@ const id = session.workSessionId
 const signal = new AbortController().signal
 const source = sessionSource('000123')
 const point = page.value.items[0]
+
+test('session dates cover complete local days and reject partial, invalid or reversed ranges', () => {
+  assert.equal(sessionDates('', ''), undefined)
+  assert.deepEqual(sessionDates('2026-12-31', '2026-12-31'), {
+    from: Date.parse('2026-12-31T03:00:00Z'), to: Date.parse('2027-01-01T03:00:00Z'),
+  })
+  assert.deepEqual(sessionDates('2024-02-28', '2024-02-29'), {
+    from: Date.parse('2024-02-28T03:00:00Z'), to: Date.parse('2024-03-01T03:00:00Z'),
+  })
+  for (const [a, b] of [['', '2026-01-01'], ['2026-01-01', ''], ['2026-02-29', '2026-03-01'], ['2026-01-02', '2026-01-01']]) {
+    assert.equal(typeof sessionDates(a, b), 'string')
+  }
+})
+
+test('session search sends optional bounds once applied and carries the exact first cutoff forward', async context => {
+  const requests: URL[] = []
+  const cutoff = '2026-01-15T12:11:00.123456789Z'
+  context.mock.method(globalThis, 'fetch', async (path: string) => {
+    const url = new URL(path, 'http://localhost')
+    requests.push(url)
+    const number = Number(url.searchParams.get('page'))
+    return Response.json({ page: number, size: 1, asOf: cutoff, total: 2, items: [{ ...session, workSessionId: 'cycle-' + number }] })
+  })
+  const range = { from: Date.parse('2026-01-15T03:00:00Z'), to: Date.parse('2026-01-16T03:00:00Z') }
+  await source.list(undefined, 1, signal)
+  const first = await source.list(undefined, 1, signal, range)
+  await source.list(first.asOf, 2, signal, range)
+  assert.equal(requests[0].pathname, '/api/v1/machines/000123/work-sessions')
+  assert.equal(requests[0].search, '?page=1')
+  assert.equal(requests[1].searchParams.has('asOf'), false)
+  for (const { searchParams } of requests.slice(1)) {
+    assert.equal(searchParams.get('from'), '2026-01-15T03:00:00.000Z')
+    assert.equal(searchParams.get('to'), '2026-01-16T03:00:00.000Z')
+  }
+  assert.equal(requests[2].searchParams.get('asOf'), cutoff)
+})
+
+test('incomplete pages are rejected instead of publishing a partial chart or session list', async context => {
+  const responses = [
+    { page: 1, size: 2, total: 2, asOf, items: [session] },
+    { page: 1, size: 2, total: 2, asOf, items: [session, session] },
+    { page: 1, size: 2, total: 3, asOf, items: [point] },
+  ]
+  context.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift()))
+  await assert.rejects(source.list(asOf, 1, signal), { status: 500 })
+  await assert.rejects(source.list(asOf, 1, signal), { status: 500 })
+  await assert.rejects(source.series(id, asOf, point.definitionId, undefined, signal), { status: 500 })
+})
+
+test('table pages share the complete series, cutoff, order, quality and original context', () => {
+  const items = Array.from({ length: 41 }, (_, index) => ({ ...point, recordId: 'sample-' + index }))
+  const result = tableResults(items, asOf)
+  assert.deepEqual(result.pages.map(p => p.items.length), [20, 20, 1])
+  assert.ok(result.pages.every(p => p.asOf === asOf && p.total === 41))
+  assert.equal(result.pages[2].items[0], items[40])
+  assert.deepEqual(result.pages.flatMap(p => p.items), items)
+})
 
 test('sub-millisecond occurrences sort by time before record ID', () => {
   const earlier = { ...point, occurredAt: '2026-01-15T12:03:00.123000001Z', recordId: 'z' }

@@ -20,7 +20,7 @@ export function ManagementApp() {
   const atAccess = Boolean(useMatch('/'))
   const atList = Boolean(useMatch('/maquinas'))
   const detail = useMatch('/maquinas/:chassis')
-  const history = useMatch('/maquinas/:chassis/historico')
+  const history = useMatch('/maquinas/:chassis/historico/:workSessionId?')
   const chassis = detail?.params.chassis ?? history?.params.chassis
   const knownRoute = atAccess || atList || chassis !== undefined
   const [session, setSession] = useState<Session>('checking')

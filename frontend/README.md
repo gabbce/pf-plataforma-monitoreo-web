@@ -3,8 +3,9 @@
 La aplicación web se inicializó con create-vite 9.3.4 y la plantilla oficial
 React con TypeScript. La base incluye acceso, máquinas autorizadas,
 detalle de máquina e histórico en el modo local de escenarios. La
-compilación estándar integra el acceso y el catálogo de Gestión, el listado
-de sesiones, la ficha y las tendencias de Registros mediante Compose.
+compilación estándar integra mediante Compose el acceso y el catálogo de
+Gestión con la ficha, las tendencias y el histórico de Registros. Permite
+buscar sesiones por fechas y consultar cada una mediante gráfico y tabla.
 Consulta la [guía del frontend](../docs/guia-frontend.md) para recorrer
 las vistas, verificar la base y mantener sus componentes y referencias.
 
@@ -89,6 +90,7 @@ de estas variantes antes del fragmento `#` de la URL.
 | Variante | Comportamiento |
 | --- | --- |
 | `sessions` | La sesión actual no tiene mediciones. La anterior tiene una única lectura de 0 rpm en el cierre. |
+| `session-history` | Tres sesiones ficticias. Una cruza la medianoche y tiene 21 muestras por variable para recorrer la tabla sin recortar el gráfico. |
 | `finished` | La última sesión ya finalizó. |
 | `unconfirmed` | La finalización de la última sesión sigue sin confirmar. |
 | `no-sessions` | Hay máquina autorizada sin sesiones conocidas. |

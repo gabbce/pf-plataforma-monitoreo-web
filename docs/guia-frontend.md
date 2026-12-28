@@ -1,7 +1,7 @@
 # Guía del frontend
 
 La compilación estándar permite ingresar, consultar las máquinas autorizadas
-y ver el resumen y las tendencias de una sesión de trabajo. El modo local
+y consultar el resumen, las tendencias y el histórico por sesión de trabajo. El modo local
 de escenarios usa los [ejemplos del contrato web](contratos/web/ejemplos/)
 y los [criterios aprobados de las interfaces](diseno/interfaces-p1.md).
 El [README del frontend](../frontend/README.md#requisitos) indica las
@@ -10,7 +10,7 @@ versiones de Node.js y npm.
 Los escenarios de períodos fijos corresponden a la base visual inicial.
 El [contrato de sesiones de trabajo](contratos/sesiones/README.md) describe
 la consulta de P1-06. La [referencia visual por sesiones](diseno/interfaces-p1.md#refinamiento-de-p1-06)
-incluye también el detalle histórico y la actualización periódica previstos en pasos posteriores.
+incluye también la actualización periódica prevista para [#45](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/45).
 
 ## Instalar y ejecutar
 
@@ -42,18 +42,35 @@ visibles, los originales sin identidad de sesión quedan fuera de esta vista.
 El contacto autenticado corresponde a la máquina. El resumen conserva la
 última lectura de cada variable del ciclo seleccionado, incluso si es inválida.
 
-Elige una sesión reciente o abre «Ver historial» con el enlace o la tecla H.
-«Ver todas las sesiones» conduce al mismo listado. «Volver al resumen»
-conserva la selección y su intervalo. «Ver en la ficha» abre el ciclo elegido
-completo. La búsqueda por fecha y el detalle histórico con tabla corresponden
-a la consulta avanzada de [#44](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/44).
-
-«Sesión completa» incluye las lecturas que coinciden con el cierre.
+Elige una sesión reciente en la ficha. «Sesión completa» incluye las
+lecturas que coinciden con el cierre.
 Al editar el intervalo, introduce las dos fechas en hora argentina. El inicio
 se incluye y el fin se excluye. Solo cambian las tendencias. El cliente
 reutiliza el corte UTC del servidor en el resumen, las dos series y todas
 sus páginas. Para tomar un corte nuevo, vuelve a abrir la máquina o recarga.
 La ficha no calcula la vigencia ni deduce ausencias por distancia entre puntos.
+
+### Histórico de sesiones
+
+«Ver historial», la tecla H y «Ver todas las sesiones» abren el listado
+del chasis. Para buscar, completa ambas fechas y pulsa «Consultar».
+Se incluyen los dos días completos en hora argentina y todas las sesiones
+que se cruzan con ese período, aunque hayan empezado el día anterior.
+«Restablecer» quita el filtro y vuelve a la primera página.
+
+«Ver sesión» abre `/#/maquinas/{chasis}/historico/{workSessionId}` con la
+sesión completa y RPM, o la primera variable disponible si no hay RPM.
+Puedes cambiar la variable y elegir un intervalo dentro del ciclo. El
+resultado se mantiene hasta pulsar «Consultar». El filtro se aplica a la
+hora de ocurrencia, con inicio incluido y fin excluido.
+
+El listado y el detalle abierto desde él comparten el corte `asOf`.
+El gráfico reúne todas las páginas de mediciones de la consulta. La tabla
+muestra hasta 20 filas por página. El navegador mantiene la serie completa
+en memoria, por lo que el consumo crece con la cantidad de muestras.
+«Todas las sesiones» recupera las fechas aplicadas, la página y el foco en
+la sesión elegida. «Volver al resumen» conserva el ciclo y el intervalo de
+la ficha mientras se permanece en la misma máquina.
 
 Posa el puntero sobre una muestra para leer su detalle. Con clic o toque
 abre el panel y, si varias muestras comparten la zona, elige una.
@@ -132,8 +149,16 @@ se muestra como «Sin contacto registrado».
 
 En el modo de escenarios, usa `sessions` para alternar entre un ciclo vacío y
 una lectura única de cero en el cierre. Comprueba también `no-sessions`,
-`finished` y `unconfirmed`. Los siguientes recorridos corresponden a la
-base inicial por períodos fijos.
+`finished` y `unconfirmed`.
+
+En `/?scenario=session-history#/`, abre el histórico del chasis `000123`.
+La segunda página contiene una sesión ficticia del 14/01/2026 a las 23:50
+al 15/01/2026 a las 00:10. Busca cada día por separado para localizar el
+mismo ciclo. Abre «Ver sesión» y compara las 21 muestras de RPM con las dos
+páginas de la tabla. La lectura de las 23:57 es inválida y la del cierre
+es un cero válido.
+
+Los siguientes recorridos corresponden a la base inicial por períodos fijos.
 
 | Recorrido | Comprobación esperada |
 | --- | --- |
