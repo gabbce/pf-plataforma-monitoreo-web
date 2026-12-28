@@ -6,8 +6,9 @@ ciclos](../../../infrastructure/auxiliary/README.md#ciclos-de-alimentación-y-se
 de #48. La [ingesta y reconciliación](../../../infrastructure/platform/README.md#sesiones-de-trabajo)
 de #49 admite DATA v1 y v2, eventos de ciclo y actividad. Designar el
 productor en Gestión antes de activar v2 en Station. Los originales v1
-conservan su formato y se reenvían sin asociarlos por fecha. La consulta
-web autorizada por sesión queda para #50.
+conservan su formato y se reenvían sin asociarlos por fecha. La
+[consulta web por sesión](../../../infrastructure/platform/README.md#consulta-autorizada-por-sesión)
+de #50 utiliza el mismo corte de visibilidad para estados y mediciones.
 
 ## Identidad y recuperación
 

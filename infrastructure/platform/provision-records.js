@@ -88,7 +88,9 @@ try {
         { key: { instanceId: 1, "original.sessionSequence": -1, visibleAtMicros: 1 }, name: "session_order" },
         { key: { instanceId: 1, "original.producerId": 1, "original.sequence": 1 }, name: "producer_sequence" },
         { key: { instanceId: 1, "original.workSessionId": 1, "original.definitionId": 1 },
-            name: "session_definition" }
+            name: "session_definition" },
+        { key: { instanceId: 1, "original.workSessionId": 1, "original.definitionId": 1, storageClass: 1,
+            occurredAtSecond: 1, occurredAtNano: 1, recordId: 1 }, name: "session_measurement_order" }
     ]);
 
     step = "crear o verificar la evidencia de actividad";

@@ -461,7 +461,45 @@ Los cortes anteriores conservan su vista ante llegadas tardías.
 La [proyección interna](../../docs/contratos/sesiones/README.md#reconciliación-al-corte)
 deriva el estado y la procedencia del cierre de los originales visibles.
 Conserva los datos v1 y los originales en revisión fuera de las sesiones.
-La API web por sesión corresponde a #50.
+
+### Consulta autorizada por sesión
+
+Las cinco consultas GET parten de `/api/v1/machines/{chassis}/work-sessions`.
+Conservar el chasis como texto. Cada solicitud requiere la cookie
+`PFC_SESSION` y una autorización vigente para esa máquina, incluso al
+continuar una página o reutilizar un corte.
+
+| Ruta relativa | Resultado |
+| --- | --- |
+| Colección | Lista por ordinal descendente. Admite `from`, `to`, `page` y `size`. |
+| `/latest` | Sesión de mayor ordinal visible, incluso sin mediciones o pendiente de confirmación. Si no hay sesiones devuelve `session: null`. |
+| `/{workSessionId}` | Estado, inicio, fin y duración en segundos. Los límites desconocidos y la duración indeterminada quedan en `null`. |
+| `/{workSessionId}/measurements/latest` | Última medición por variable del ciclo completo, con su calidad. |
+| `/{workSessionId}/measurements/history` | Serie paginada de una `definitionId`, con intervalo opcional. |
+
+Omitir `asOf` para abrir una consulta. Reenviar el instante recibido en las
+cinco rutas para mantener el estado, los límites y las mediciones del mismo
+corte. Una consulta nueva incorpora correcciones, nuevos ciclos y el
+vencimiento de la actividad. El último contacto general de la máquina
+se obtiene por separado.
+
+El listado agrupa los originales operativos v2 visibles por ciclo antes de
+filtrar. Por ello, un ciclo posterior fuera del rango también cierra los
+anteriores. Un ciclo intersecta `[from, to)` si su primera ocurrencia conocida
+es anterior a `to` y su fin es igual o posterior a `from`. En ciclos abiertos
+se usa el corte como extremo para la búsqueda.
+
+El histórico sin fechas selecciona la sesión por identidad e incluye
+la última muestra aunque coincida con el cierre. Con ambas fechas UTC
+terminadas en `Z` recorta las ocurrencias a `[from, to)`. Admite las mismas
+variables, orden y paginación que el [histórico general](#histórico-autorizado).
+Una sesión vacía devuelve `items: []` en las dos consultas de mediciones.
+
+Los errores de parámetros o de corte devuelven `400`. Una sesión web
+ausente o vencida devuelve `401` y la falta de acceso al chasis, `403`.
+Una vez autorizado el chasis, los UUID inexistentes, ajenos o invisibles al
+corte reciben el mismo `404`. Un fallo interno devuelve `500`. Las respuestas
+llevan `Cache-Control: no-store`. Ver los [ejemplos del contrato](../../docs/contratos/web/ejemplos/).
 
 ## Recepción de DATA y eventos de ciclo
 

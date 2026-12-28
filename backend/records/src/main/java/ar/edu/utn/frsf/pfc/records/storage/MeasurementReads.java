@@ -147,23 +147,32 @@ public final class MeasurementReads {
     }
 
     private HistoryPage readHistory(HistoryQuery query, Instant cut) {
-        var from = query.from();
-        var to = query.to();
-        var filter = and(visibleMeasurements(query.chassis(), query.definitionId(), cut),
+        return historyWithin(visibleMeasurements(query.chassis(), query.definitionId(), cut),
+                query.from(), query.to(), query.page(), query.size(), cut);
+    }
+
+    HistoryPage sessionHistory(String chassis, String id, String definition, Instant from, Instant to,
+            BigInteger page, int size, Instant cut) {
+        return historyWithin(and(visibleMeasurements(chassis, definition, cut), sessionFilter(id)),
+                from, to, page, size, cut);
+    }
+
+    private HistoryPage historyWithin(Bson scope, Instant from, Instant to, BigInteger page, int size, Instant cut) {
+        var filter = from == null ? scope : and(scope,
                 or(gt("occurredAtSecond", from.getEpochSecond()),
                         and(eq("occurredAtSecond", from.getEpochSecond()), gte("occurredAtNano", from.getNano()))),
                 or(lt("occurredAtSecond", to.getEpochSecond()),
                         and(eq("occurredAtSecond", to.getEpochSecond()), lt("occurredAtNano", to.getNano()))));
         long total = originals.countDocuments(filter);
-        var offset = query.page().subtract(BigInteger.ONE).multiply(BigInteger.valueOf(query.size()));
-        var items = new ArrayList<Measurement>(query.size());
+        var offset = page.subtract(BigInteger.ONE).multiply(BigInteger.valueOf(size));
+        var items = new ArrayList<Measurement>(size);
         if (offset.compareTo(BigInteger.valueOf(total)) < 0) {
             // The driver's skip helper accepts only int, while MongoDB supports a 64-bit offset.
             originals.aggregate(List.of(match(filter), sort(ascending("occurredAtSecond", "occurredAtNano", "recordId")),
-                    new Document("$skip", offset.longValueExact()), limit(query.size())))
+                    new Document("$skip", offset.longValueExact()), limit(size)))
                     .map(MeasurementReads::measurement).into(items);
         }
-        return new HistoryPage(cut, query.page(), query.size(), total, List.copyOf(items));
+        return new HistoryPage(cut, page, size, total, List.copyOf(items));
     }
 
     private static Bson visibleMeasurements(String chassis, String definition, Instant cut) {
@@ -173,9 +182,18 @@ public final class MeasurementReads {
     }
 
     private Latest readAt(String chassis, Instant cut) {
+        return latestWithin(chassis, null, cut);
+    }
+
+    private static Bson sessionFilter(String id) {
+        return and(eq("original.schemaVersion", 2), eq("original.kind", "DATA"), eq("original.workSessionId", id));
+    }
+
+    Latest latestWithin(String chassis, String id, Instant cut) {
         var items = new ArrayList<LatestMeasurement>(DEFINITIONS.size());
         for (var definition : DEFINITIONS) {
-            var document = originals.find(visibleMeasurements(chassis, definition, cut))
+            var visible = visibleMeasurements(chassis, definition, cut);
+            var document = originals.find(id == null ? visible : and(visible, sessionFilter(id)))
                     .sort(descending("occurredAtSecond", "occurredAtNano", "recordId")).first();
             if (document != null) {
                 items.add(new LatestMeasurement(measurement(document), Freshness.UNKNOWN));
@@ -349,13 +367,17 @@ public final class MeasurementReads {
     public static final class InvalidVisibilityCut extends IllegalArgumentException {
     }
 
+    public static boolean supportsDefinition(String definitionId) {
+        return definitionId != null && DEFINITIONS.contains(definitionId);
+    }
+
     public record HistoryQuery(String chassis, String definitionId, Instant from, Instant to, BigInteger page, int size) {
         public HistoryQuery(String chassis, String definitionId, Instant from, Instant to, int page, int size) {
             this(chassis, definitionId, from, to, BigInteger.valueOf(page), size);
         }
 
         public HistoryQuery {
-            if (!DEFINITIONS.contains(definitionId) || !from.isBefore(to) || page.signum() < 1 || size < 1 || size > 100) {
+            if (!supportsDefinition(definitionId) || !from.isBefore(to) || page.signum() < 1 || size < 1 || size > 100) {
                 throw new IllegalArgumentException("Invalid history query");
             }
         }

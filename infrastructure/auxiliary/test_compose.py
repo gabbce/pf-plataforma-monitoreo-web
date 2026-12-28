@@ -19,6 +19,8 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "2026-01-15T12:00:00Z"
+END = "2026-01-15T13:00:00Z"
+NEXT_START = "2026-01-15T13:01:00Z"
 PORT = int(os.environ.get("PFC_TEST_PORT", "8095"))
 CHASSIS = "000123"
 PRODUCER = "station-01"
@@ -106,16 +108,16 @@ def pulse(session, ordinal, sequence, producer=PRODUCER):
 def check_sessions(platform, station, token, originals, version, legacy_count):
     start = station("power-on", "--simulation.at=" + BASE)
     session = re.search(r"power=ON workSessionId=(\S+) sessionSequence=1 ", start)[1]
-    output = station("simulate", "--simulation.base=" + BASE, "--simulation.duration=PT1M")
+    output = station("simulate", "--simulation.base=" + BASE, "--simulation.duration=PT1H")
     run_id = re.search(r"runId=(\S+)", output)[1]
-    assert "records=2" in output
+    assert "rpmReads=3600 coolantReads=1800 records=120" in output
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         state = mongo(platform, """({
             count:db.operational_records.countDocuments({}),
             pulses:db.work_session_activity.find().sort({activitySequence:1}).toArray()
         })""")
-        if state["count"] == legacy_count + 3 and len(state["pulses"]) >= 2:
+        if state["count"] == legacy_count + 121 and len(state["pulses"]) >= 2:
             break
         time.sleep(1)
     else:
@@ -127,14 +129,15 @@ def check_sessions(platform, station, token, originals, version, legacy_count):
         assert evidence["activitySequence"] > previous
         assert evidence["sentAt"] and evidence["receivedAt"] and evidence["visibleAtMicros"] and evidence["expiresAt"]
         previous = evidence["activitySequence"]
-    station("power-off", "--simulation.at=2026-01-15T12:01:00Z", credential=token)
+    station("power-off", "--simulation.at=" + END, credential=token)
     stored = snapshot(platform)
     assert stored[:len(originals)] == originals
     assert all(row["original"]["schemaVersion"] == 1 and "workSessionId" not in row["original"]
                for row in stored[:legacy_count])
     cycle = stored[legacy_count:]
-    expected = [("EVENT", "station.session.started"), ("DATA", "engine.rpm"),
-                ("DATA", "engine.coolant_temperature"), ("EVENT", "station.session.ended")]
+    expected = [("EVENT", "station.session.started")]
+    expected += [("DATA", "engine.rpm"), ("DATA", "engine.coolant_temperature")] * 60
+    expected.append(("EVENT", "station.session.ended"))
     for row, (kind, definition) in zip(cycle, expected, strict=True):
         record = row["original"]
         assert row["storageClass"] == "OPERATIONAL" and row["receivedAt"] and row["visibleAtMicros"]
@@ -151,7 +154,8 @@ def check_sessions(platform, station, token, originals, version, legacy_count):
 
 def check_legacy_producer(platform, other, stored):
     # The second credential has ordinary record access, but no session assignment.
-    foreign = dict(stored[-4]["original"], producerId="other-station", recordId=str(uuid4()),
+    start = next(row["original"] for row in stored if row["original"]["definitionId"] == "station.session.started")
+    foreign = dict(start, producerId="other-station", recordId=str(uuid4()),
                    workSessionId=str(uuid4()), sequence=2)
     post("records", other, {"records": [foreign]}, 403)
     post("work-sessions/activity", other, pulse(foreign["workSessionId"], 1, 1, "other-station"), 403)
@@ -165,7 +169,7 @@ def check_legacy_producer(platform, other, stored):
     assert ids == [legacy["recordId"]]
 
 
-def web_measurements(folder, password, originals, postgres):
+def web_client(folder, password):
     cookies = str(folder / "cookies")
     curl = ["curl", "-sS", "--max-time", "20", "--noproxy", "*", "-b", cookies, "-c", cookies]
     api = f"http://localhost:{PORT}/api/v1"
@@ -173,7 +177,25 @@ def web_measurements(folder, password, originals, postgres):
     run(*curl, "-f", "-H", "Content-Type: application/json", "-H", "X-CSRF-TOKEN: " + csrf,
         "--data-binary", "@-", api + "/auth/session",
         data=json.dumps({"identifier": "tecnico-ejemplo", "password": password}))
-    result = json.loads(run(*curl, "-f", api + f"/machines/{CHASSIS}/measurements/latest"), parse_float=Decimal)
+
+    def get(path, status=200, chassis=CHASSIS, **params):
+        url = api + f"/machines/{chassis}/" + path
+        if params:
+            url += "?" + urlencode(params)
+        headers = folder / "headers"
+        body, code = run(*curl, "-D", str(headers), "-w", "\\n%{http_code}", url).rsplit("\n", 1)
+        assert int(code) == status, (path, status, code)
+        assert re.search(r"^cache-control:.*\bno-store\b", headers.read_text(), re.I | re.M), path
+        return json.loads(body, parse_float=Decimal)
+
+    return get
+
+
+def web_measurements(get, originals, session=None, as_of=None):
+    path = f"work-sessions/{session}/measurements" if session else "measurements"
+    result = get(path + "/latest", **({"asOf": as_of} if session else {}))
+    if session:
+        assert result["asOf"] == as_of
     expected = {item["original"]["definitionId"]: item for item in originals}
     assert len(result["items"]) == 2
     for item in result["items"]:
@@ -187,12 +209,9 @@ def web_measurements(folder, password, originals, postgres):
         assert reading["context"]["appliedConfigVersion"] == value["appliedConfigVersion"]
 
     def history(definition, page, chassis=CHASSIS, status=200):
-        query = urlencode({"definitionId": definition, "from": BASE, "to": "2026-01-15T13:00:00Z",
-                           "page": page, "asOf": result["asOf"]})
-        url = api + f"/machines/{chassis}/measurements/history?" + query
-        body, code = run(*curl, "-w", "\\n%{http_code}", url).rsplit("\n", 1)
-        assert int(code) == status, (page, status, code)
-        return json.loads(body, parse_float=Decimal)
+        interval = {} if session else {"from": BASE, "to": END}
+        return get(path + "/history", status=status, chassis=chassis, definitionId=definition,
+                   page=page, asOf=result["asOf"], **interval)
 
     for definition in ("engine.rpm", "engine.coolant_temperature"):
         expected = [entry for entry in originals if entry["original"]["definitionId"] == definition]
@@ -213,10 +232,42 @@ def web_measurements(folder, password, originals, postgres):
     denied = history("engine.rpm", 1, chassis="123", status=403)
     assert denied["code"] == "ACCESS_DENIED" and set(denied) == {"type", "title", "status", "code"}
     assert history("engine.rpm", 1)["total"] == 60
-    # Revoke only the permission in the disposable fixture, keeping the same session and cut.
+    return history
+
+
+def check_web_sessions(get, data, first_cut, second_id, postgres, legacy_history):
+    first_id = data[0]["original"]["workSessionId"]
+    first = {"workSessionId": first_id, "status": "FINISHED", "startedAt": BASE,
+             "endedAt": END, "durationSeconds": 3600}
+    second = {"workSessionId": second_id, "status": "IN_PROGRESS", "startedAt": NEXT_START,
+              "endedAt": None, "durationSeconds": None}
+    assert first_cut["session"] == first
+    assert get("work-sessions/latest", asOf=first_cut["asOf"]) == first_cut
+    assert get(f"work-sessions/{second_id}", asOf=first_cut["asOf"], status=404) == get(
+        f"work-sessions/{uuid4()}", asOf=first_cut["asOf"], status=404)
+    latest = get("work-sessions/latest")
+    assert latest["session"] == second
+    cut = latest["asOf"]
+    assert get("work-sessions", asOf=cut) == {
+        "asOf": cut, "page": 1, "size": 20, "total": 2, "items": [second, first]}
+    assert get(f"work-sessions/{first_id}", asOf=cut) == {"asOf": cut, "session": first}
+    empty = f"work-sessions/{second_id}/measurements"
+    assert get(empty + "/latest", asOf=cut) == {"asOf": cut, "items": []}
+    assert get(empty + "/history", definitionId="engine.rpm", asOf=cut) == {
+        "asOf": cut, "page": 1, "size": 20, "total": 0, "items": []}
+    history = web_measurements(get, data, first_id, cut)
+    window = {"from": "2026-01-15T12:59:00Z", "to": END}
+    page = get(f"work-sessions/{first_id}/measurements/history", definitionId="engine.rpm", asOf=cut, **window)
+    assert page["asOf"] == cut and page["total"] == 1
+    assert page["items"][0]["recordId"] == data[-2]["original"]["recordId"]
+    assert get("work-sessions", asOf=cut, **window)["items"] == [first]
+    # Both series keep their own original cut and the same web session across revocation.
+    assert legacy_history("engine.rpm", 1)["total"] == 60
+    assert history("engine.rpm", 1)["total"] == 60
     postgres("""DELETE FROM management.web_role_permission
                 WHERE role_id = 'TECHNICAL_SERVICE' AND permission_id = 'MACHINE_READ'""")
-    assert history("engine.rpm", 2, status=403) == denied
+    denied = legacy_history("engine.rpm", 2, status=403)
+    assert denied["code"] == "ACCESS_DENIED" and history("engine.rpm", 2, status=403) == denied
 
 
 def compare_scenario(originals, local, version):
@@ -355,7 +406,9 @@ def main():
         accepted = query(receipts)
         originals = snapshot(platform)
         compare_scenario(originals, local, version)
-        web_measurements(folder, accounts["PFC_DEMO_TECHNICIAN_PASSWORD"], originals, postgres)
+        get = web_client(folder, accounts["PFC_DEMO_TECHNICIAN_PASSWORD"])
+        legacy_history = web_measurements(get, originals)
+        assert get("work-sessions/latest")["session"] is None
         assert "confirmed=120" in station("resend-run", "--simulation.id=" + first, credential=token)
         replayed = [(row[0], "ALREADY_STORED", "OPERATIONAL") for row in local]
         assert query(receipts) == accepted + replayed
@@ -400,21 +453,25 @@ def main():
         run_id, stored = check_sessions(platform, station, token, originals, version, legacy_count)
         # Keep the next cycle powered, with only the manual sender writing the database.
         run(*auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
-        next_start = station("power-on", "--simulation.at=2026-01-15T12:02:00Z")
+        first_cut = get("work-sessions/latest")
+        next_start = station("power-on", "--simulation.at=" + NEXT_START)
         session = re.search(r"power=ON workSessionId=(\S+) sessionSequence=2 ", next_start)[1]
         assert session != stored[-1]["original"]["workSessionId"]
         assert "confirmed=1" in station("send-pending", credential=token)
-        assert "confirmed=2" in station("resend-run", "--simulation.id=" + run_id, credential=token)
+        assert "confirmed=120" in station("resend-run", "--simulation.id=" + run_id, credential=token)
         delivered = query(receipts)
         assert delivered[:len(accepted + replayed)] == accepted + replayed
-        assert delivered[-2:] == [(item["original"]["recordId"], "ALREADY_STORED", "OPERATIONAL")
-                                  for item in stored[-3:-1]]
+        data = stored[legacy_count + 1:-1]
+        assert delivered[-120:] == [(item["original"]["recordId"], "ALREADY_STORED", "OPERATIONAL")
+                                    for item in data]
         final = snapshot(platform)
         assert final[:-1] == stored
         latest = final[-1]["original"]
         assert latest["workSessionId"] == session and latest["sessionSequence"] == 2
         assert latest["definitionId"] == "station.session.started"
-        station("simulate", "--simulation.base=2026-01-15T12:02:00Z", "--simulation.duration=PT1S")
+        print("Checking work session snapshots, measurements and current access", flush=True)
+        check_web_sessions(get, data, first_cut, session, postgres, legacy_history)
+        station("simulate", "--simulation.base=" + NEXT_START, "--simulation.duration=PT1S")
         print("Checking rejected configuration and revoked credential", flush=True)
         postgres("""INSERT INTO management.parameter_assignment
                     (type_id, parameter_key, instance_id, interval_seconds, valid_from)

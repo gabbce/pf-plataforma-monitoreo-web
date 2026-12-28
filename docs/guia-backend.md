@@ -2,8 +2,8 @@
 
 El [contrato web](contratos/web/openapi.yaml) describe el acceso y la consulta
 del P1. Incluye cinco consultas de [sesiones de trabajo](contratos/sesiones/README.md)
-previstas para #50. Sus [ejemplos JSON](contratos/web/ejemplos/) sirven
-como entradas compartidas para escenarios del frontend y futuras pruebas de
+expuestas por Registros a través de Gateway. Sus [ejemplos JSON](contratos/web/ejemplos/)
+sirven como entradas compartidas para escenarios del frontend y pruebas de
 las API. Cada archivo es un objeto Example de OpenAPI. El campo `value`
 contiene el cuerpo o valor HTTP y la descripción identifica el escenario.
 

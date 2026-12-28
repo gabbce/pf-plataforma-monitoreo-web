@@ -3,6 +3,7 @@ package ar.edu.utn.frsf.pfc.records.storage;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -15,6 +16,7 @@ import com.mongodb.MongoException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.MongoIterable;
 
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -22,6 +24,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import static com.mongodb.client.model.Accumulators.max;
+import static com.mongodb.client.model.Accumulators.min;
+import static com.mongodb.client.model.Aggregates.group;
+import static com.mongodb.client.model.Aggregates.match;
+import static com.mongodb.client.model.Aggregates.sort;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.gt;
@@ -245,40 +252,78 @@ public final class WorkSessionStore {
             Long durationSeconds) {
     }
 
-    // Internal projection for the authorized queries. No HTTP endpoint is exposed here.
+    private static Bson visibleCycles(String instanceId, Instant asOf) {
+        return and(eq("instanceId", instanceId), eq("storageClass", "OPERATIONAL"),
+                eq("original.schemaVersion", 2), lte("visibleAtMicros", MeasurementReads.micros(asOf)));
+    }
+
+    boolean contains(String instanceId, String id, Instant asOf) {
+        return exists(and(visibleCycles(instanceId, asOf), eq("original.workSessionId", id)));
+    }
+
+    Optional<String> latestId(String instanceId, Instant asOf) {
+        var latest = originals.find(visibleCycles(instanceId, asOf)).sort(descending("original.sessionSequence"))
+                .projection(include("original.workSessionId")).first();
+        return Optional.ofNullable(latest).map(doc -> doc.get("original", Document.class).getString("workSessionId"));
+    }
+
+    record Cycle(String id, long sequence, Instant first, Instant last, boolean started, boolean ended, boolean hasData) {
+        private static Instant time(Document value) {
+            return Instant.ofEpochSecond(value.getLong("seconds"), value.getInteger("nanos"));
+        }
+
+        private static Cycle read(Document row) {
+            return new Cycle(row.getString("_id"), row.getLong("sequence"), time(row.get("first", Document.class)),
+                    time(row.get("last", Document.class)), row.getBoolean("started"), row.getBoolean("ended"),
+                    row.getBoolean("hasData"));
+        }
+    }
+
+    MongoIterable<Cycle> cycles(String instanceId, Instant asOf) {
+        return grouped(visibleCycles(instanceId, asOf));
+    }
+
+    private MongoIterable<Cycle> grouped(Bson filter) {
+        // A compound BSON value keeps nanosecond ordering without rounding to BSON Date.
+        // Ingestion enforces that START and END, when present, bound all operational originals.
+        var time = new Document("seconds", "$occurredAtSecond").append("nanos", "$occurredAtNano");
+        return originals.aggregate(List.of(match(filter),
+                group("$original.workSessionId", max("sequence", "$original.sessionSequence"),
+                        min("first", time), max("last", time),
+                        max("started", new Document("$eq", List.of("$original.definitionId", START))),
+                        max("ended", new Document("$eq", List.of("$original.definitionId", END))),
+                        max("hasData", new Document("$eq", List.of("$original.kind", "DATA")))),
+                sort(descending("sequence")))).map(Cycle::read);
+    }
+
     public Optional<Session> at(String instanceId, String workSessionId, Instant asOf) {
         visibility.checkCut(asOf);
-        var visible = lte("visibleAtMicros", MeasurementReads.micros(asOf));
-        var owner = and(eq("instanceId", instanceId), eq("storageClass", "OPERATIONAL"),
-                eq("original.schemaVersion", 2), visible);
-        var cycle = and(owner, eq("original.workSessionId", workSessionId));
-        var sample = originals.find(cycle).projection(include("original.sessionSequence")).first();
-        if (sample == null) {
-            return Optional.empty();
-        }
-        long ordinal = sample.get("original", Document.class).getLong("sessionSequence");
-        var start = eventTime(cycle, START);
-        var end = eventTime(cycle, END);
-        boolean explicit = end != null;
-        boolean finished = explicit || exists(and(owner, gt("original.sessionSequence", ordinal)));
+        var owner = visibleCycles(instanceId, asOf);
+        var cycle = grouped(and(owner, eq("original.workSessionId", workSessionId))).first();
+        return Optional.ofNullable(cycle).map(item -> project(instanceId, item,
+                exists(and(owner, gt("original.sessionSequence", item.sequence()))), asOf));
+    }
+
+    Session project(String instanceId, Cycle cycle, boolean hasSuccessor, Instant asOf) {
+        var start = cycle.started() ? cycle.first() : null;
+        Instant end = null;
         State status;
         Long duration = null;
-        if (finished) {
+        if (cycle.ended() || hasSuccessor) {
             status = State.FINISHED;
-            if (!explicit) {
-                end = occurrence(cycle, false);
-            }
-            if (start != null && (explicit || exists(and(cycle, eq("original.kind", "DATA"))))) {
+            end = cycle.last();
+            if (start != null && (cycle.ended() || cycle.hasData())) {
                 duration = Duration.between(start, end).getSeconds();
             }
         } else {
             // Concurrent authorization can invert the order of receipt and publication.
-            var latest = signals.find(and(eq("instanceId", instanceId), eq("workSessionId", workSessionId), visible))
+            var latest = signals.find(and(eq("instanceId", instanceId), eq("workSessionId", cycle.id()),
+                            lte("visibleAtMicros", MeasurementReads.micros(asOf))))
                     .sort(descending("receivedAtSecond", "receivedAtNano", "activitySequence"))
                     .projection(include("expiresAt")).first();
             boolean active = latest != null && asOf.isBefore(Instant.parse(latest.getString("expiresAt")));
             status = active ? State.IN_PROGRESS : State.END_UNCONFIRMED;
         }
-        return Optional.of(new Session(workSessionId, ordinal, status, start, end, duration));
+        return new Session(cycle.id(), cycle.sequence(), status, start, end, duration);
     }
 }

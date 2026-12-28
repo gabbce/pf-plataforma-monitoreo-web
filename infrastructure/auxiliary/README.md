@@ -59,11 +59,14 @@ Se interrumpe la ejecución continua para recuperar su avance y se verifica
 que una parada explícita impida otra reanudación.
 
 El mismo verificador designa al productor y activa las sesiones de P1-06.
-Comprueba el primer ciclo con dos mediciones, pulsos automáticos y apagado,
-el encendido siguiente y el reenvío de la corrida anterior. Contrasta los
-originales v1 y v2 y verifica los límites de una segunda credencial sin
-designación. El rechazo de configuración y la revocación se realizan en las
-bases de prueba. El proceso termina
+Comprueba un ciclo de una hora con 120 mediciones, pulsos automáticos y
+apagado, el encendido siguiente y el reenvío de la corrida anterior. Consulta
+las cinco rutas web por sesión, conserva el corte anterior al nuevo encendido
+y contrasta ambas series paginadas con los originales v2. Comprueba el
+intervalo del último minuto, la sesión sin mediciones y la revocación de
+lectura entre páginas. Verifica también los límites de una segunda credencial
+de Station sin designación. El rechazo de configuración y la revocación se
+realizan en las bases de prueba. El proceso termina
 con código distinto de cero ante un fallo. Al salir desmonta los dos proyectos
 temporales y elimina sus volúmenes e imágenes locales.
 

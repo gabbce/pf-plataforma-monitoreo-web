@@ -22,7 +22,7 @@ tags:
     description: Consulta operativa autorizada en Registros.
   - name: WorkSessions
     description: |-
-      Contrato objetivo de P1-06. Implementación prevista en #50. Gestión comprueba la sesión web y el acceso vigente al chasis en cada solicitud, incluso al reutilizar asOf. La consulta inicial fija asOf si se omite. Las siguientes conservan ese corte UTC para orden, estado, límites, resumen, series y paginación. Las correcciones posteriores solo se ven en cortes nuevos.
+      Gestión comprueba la sesión web y el acceso vigente al chasis en cada solicitud, incluso al reutilizar asOf. La consulta inicial fija asOf si se omite. Las siguientes conservan ese corte UTC para orden, estado, límites, resumen, series y paginación. Las correcciones posteriores solo se ven en cortes nuevos.
 
       Parámetros repetidos, corte futuro o inválido, fechas sin pareja o from >= to devuelven 400. Se conserva el chasis literal. Tras autorizar el chasis, un ID inexistente o ajeno devuelve el mismo 404 sin datos de otras máquinas.
 security:

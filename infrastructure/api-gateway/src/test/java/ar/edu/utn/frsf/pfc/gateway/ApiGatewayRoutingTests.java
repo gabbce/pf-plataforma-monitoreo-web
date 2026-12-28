@@ -24,6 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ApiGatewayRoutingTests {
 
+    private static final String WORK_SESSIONS = "/api/v1/machines/000123/work-sessions";
+    private static final String WORK_SESSION = WORK_SESSIONS + "/00000000-0000-4000-8000-000000000101";
+
     private static HttpServer management;
     private static HttpServer records;
 
@@ -108,23 +111,51 @@ class ApiGatewayRoutingTests {
 
     @Test
     void forwardsLatestMeasurementsAndSessionCookieToRecords() throws Exception {
-        assertMeasurementRequest("/api/v1/machines/000123/measurements/latest", "");
+        assertRecordsRead("/api/v1/machines/000123/measurements/latest", "");
     }
 
     @Test
     void forwardsHistoryWithItsQueryAndSessionToRecords() throws Exception {
-        assertMeasurementRequest("/api/v1/machines/000123/measurements/history",
+        assertRecordsRead("/api/v1/machines/000123/measurements/history",
                 "?definitionId=engine.rpm&from=2026-01-15T12%3A00%3A00Z&to=2026-01-15T13%3A00%3A00Z"
                         + "&page=2&size=20&asOf=2026-01-15T14%3A00%3A00Z");
     }
 
-    private void assertMeasurementRequest(String path, String query) throws Exception {
+    @Test
+    void forwardsWorkSessionReadsWithTheirQueriesAndSessionCookieToRecords() throws Exception {
+        String cutoff = "asOf=2026-01-15T14%3A00%3A00Z";
+        String page = "from=2026-01-15T12%3A00%3A00Z&to=2026-01-15T13%3A00%3A00Z&page=2&size=20&" + cutoff;
+        assertRecordsRead(WORK_SESSIONS, "?" + page);
+        assertRecordsRead(WORK_SESSIONS + "/latest", "?" + cutoff);
+        assertRecordsRead(WORK_SESSION, "?" + cutoff);
+        assertRecordsRead(WORK_SESSION + "/measurements/latest", "?" + cutoff);
+        assertRecordsRead(WORK_SESSION + "/measurements/history", "?definitionId=engine.rpm&" + page);
+    }
+
+    @Test
+    void rejectsOtherWorkSessionMethodsAndPaths() throws Exception {
+        assertNotRouted("POST", WORK_SESSIONS);
+        assertNotRouted("POST", WORK_SESSIONS + "/latest");
+        assertNotRouted("DELETE", WORK_SESSION);
+        assertNotRouted("POST", WORK_SESSION + "/measurements/latest");
+        assertNotRouted("POST", WORK_SESSION + "/measurements/history");
+        assertNotRouted("GET", WORK_SESSIONS + "/");
+        assertNotRouted("GET", WORK_SESSIONS + "/latest/");
+        assertNotRouted("GET", WORK_SESSION + "/");
+        assertNotRouted("GET", WORK_SESSION + "/activity");
+        assertNotRouted("GET", WORK_SESSION + "/measurements");
+        assertNotRouted("GET", WORK_SESSION + "/measurements/latest/");
+        assertNotRouted("GET", WORK_SESSION + "/measurements/history/extra");
+    }
+
+    private void assertRecordsRead(String path, String query) throws Exception {
         String session = "PFC_SESSION=fixture-session";
         String payload = "{\"asOf\":\"2026-01-15T12:00:00Z\",\"items\":[]}";
         var forwarded = new CompletableFuture<String>();
         records.createContext(path, exchange -> {
             try (exchange) {
-                forwarded.complete(exchange.getRequestURI() + " " + exchange.getRequestHeaders().getFirst("Cookie"));
+                forwarded.complete(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                        + exchange.getRequestHeaders().getFirst("Cookie"));
                 var response = payload.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -134,7 +165,7 @@ class ApiGatewayRoutingTests {
         });
         try {
             var response = send(request(path + query).header("Cookie", session).GET().build());
-            assertThat(forwarded.get(5, TimeUnit.SECONDS)).isEqualTo(path + query + " " + session);
+            assertThat(forwarded.get(5, TimeUnit.SECONDS)).isEqualTo("GET " + path + query + " " + session);
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
             assertThat(response.body()).isEqualTo(payload);
