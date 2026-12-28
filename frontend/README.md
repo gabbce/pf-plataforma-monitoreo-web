@@ -16,7 +16,8 @@ El prototipo en Figma y la ficha de interacción aprobada guían la implementaci
 de acceso, máquinas autorizadas, detalle de máquina e histórico. La guía de Figma
 reúne las variantes de escritorio, tablet y móvil y los estados alternativos.
 
-- [Prototipo editable en Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH) y [guía de recorrido](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=13-3779).
+- [Sesiones de trabajo en Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=83-4137) y [criterios aprobados de P1-06](../docs/diseno/interfaces-p1.md#refinamiento-de-p1-06).
+- [Guía de la base visual inicial en Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=13-3779).
 - [Ficha de interfaces y criterios de interacción](../docs/diseno/interfaces-p1.md) y [cierre de revisión](../docs/diseno/cierre-p1/cierre.md).
 - [Recursos de marca](../brand/).
 

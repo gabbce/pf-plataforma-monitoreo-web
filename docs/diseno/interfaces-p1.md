@@ -1,6 +1,6 @@
 # Interfaces del P1
 
-Fecha: 04/11/2026.
+Fecha de la base inicial: 04/11/2026.
 
 ## Estado y alcance
 
@@ -10,11 +10,44 @@ Este documento es una referencia de diseño de interfaz ligada al prototipo; no 
 
 ## Refinamiento de P1-06
 
-La [consulta por sesiones de trabajo](../contratos/sesiones/README.md) sustituye las ventanas recientes como entrada predeterminada. La ficha abrirá la sesión actual o última completa y permitirá elegir otra o acotar un intervalo interno. El histórico buscará sesiones por intersección de fechas y mostrará una por vez. El resumen y los gráficos compartirán sesión y corte. El contacto seguirá correspondiendo a la máquina.
+La [guía de sesiones en Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=83-4137) y su [recorrido interactivo](https://www.figma.com/proto/u4Pk0hh7Cdh0AoKbfLbXpH/Plataforma-de-monitoreo?page-id=83-4136&node-id=83-4137&starting-point-node-id=83-4137&scaling=scale-down) corresponden a [P1-06.7 · #51](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/51). El responsable aprobó esta referencia para la [ficha y las tendencias](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/43) y el [histórico de sesiones y mediciones](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/44). La prueba manual documentada para la base inicial corresponde al recorrido anterior.
 
-La adaptación visual y su aprobación corresponden a [#51](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/51). Los criterios de períodos fijos y las imágenes que siguen documentan la base anterior.
+| Ancho | Actual | Última finalizada | Cruce de medianoche | Listado | Histórico | Selección agrupada |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1366 px | [Ficha](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=83-4138) | [Última](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=92-16743) | [Intervalo](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4171) | [Sesiones](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4173) | [Mediciones](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4206) | [Muestras](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4192) |
+| 768 px | [Ficha](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4234) | [Última](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=92-17525) | [Intervalo](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4241) | [Sesiones](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4243) | [Mediciones](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4276) | [Muestras](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4262) |
+| 360 px | [Ficha](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4304) | [Última](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=92-18235) | [Intervalo](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4311) | [Sesiones](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4313) | [Mediciones](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4346) | [Muestras](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=85-4332) |
+
+### Sesión y resumen
+
+- Al abrir la máquina, mostrar completa la sesión actual o, si no la hay, la última conocida, aunque esté finalizada o sin mediciones. El selector incluye las recientes, «Ver todas las sesiones» y el regreso a la actual. Una máquina sin sesiones tiene su propio estado vacío.
+- Usar la identidad del ciclo y el mismo corte `asOf` para estado, límites, resumen, series y páginas, según el [contrato de consulta](../contratos/sesiones/README.md#consulta-web). El contacto autenticado pertenece a la máquina. Una sesión anterior lleva «Resumen histórico». Cada variable presenta su última medición del ciclo, sin arrastrar valores de otro.
+- Mostrar inicio, fin y duración según disponibilidad. Un límite desconocido queda sin determinar. El tiempo de alimentación no acredita trabajo efectivo. Mostrar «En curso», «Finalización sin confirmar» o «Finalizada» según el [estado al corte](../contratos/sesiones/README.md#reconciliación-al-corte). Ambos tipos de cierre tienen idéntica presentación, sin calificadores. El contacto y la antigüedad de una lectura no determinan el estado.
+- Si aparece otro ciclo mientras se analiza una selección, avisar y ofrecer «Ver sesión actual». Mantener la selección y el intervalo hasta que el usuario decida cambiar. Distinguir carga inicial, error con reintento y actualización pendiente con el último conjunto coherente. Al vencer la sesión web o perder el permiso, retirar las lecturas, incluido cualquier panel abierto, y ofrecer el acceso o la salida correspondiente.
+
+### Intervalos, listado y mediciones
+
+- «Sesión completa» consulta por identidad e incluye la lectura que coincide con el cierre. «Intervalo personalizado» limita ambas tendencias a `[desde, hasta)` dentro del ciclo, incluso entre días. El último valor del resumen sigue siendo el de la sesión. Indicar el extremo exclusivo, validar ambos límites y el orden antes de aplicar. Permitir restablecer la sesión completa.
+- El listado ordena los ciclos del más reciente al más antiguo. Las fechas locales de Argentina buscan por intersección, desde el comienzo del primer día hasta el comienzo exclusivo del día siguiente al último. Conservar página y filtros aplicados al entrar a una sesión y volver. Diferenciar una búsqueda sin coincidencias de un intervalo sin lecturas.
+- «Ver historial» («Historial» en móvil) y el atajo H abren «Histórico de sesiones» de la máquina. La consulta empieza por el listado, incluso si se estaba viendo una sesión con las tendencias recortadas. «Ver sesión» abre «Mediciones de la sesión» para el ciclo elegido, inicialmente completo, con RPM como primera variable. «Todas las sesiones» vuelve al listado de origen.
+- El detalle permite consultar todas las mediciones de la sesión, una variable a la vez, y acotar el intervalo dentro del ciclo. Editar variable, fechas o período conserva los resultados aplicados hasta «Consultar». Actualizar gráfico y tabla juntos. Paginar la tabla sin recortar la serie a la página visible.
+- En las tendencias y en el detalle de sesión, al posar el puntero sobre una muestra, mostrar junto a ella la hora de medición, valor y unidad o indicación de invalidez, calidad, recepción, antigüedad, fuente y configuración. No exigir clic ni desplazar el foco. Al salir, retirar la vista flotante. El clic permite mantener abierto el panel individual. Con entrada táctil, abrir por toque. Elegir el comportamiento por capacidad de entrada, también en equipos híbridos.
+- Conservar los ceros válidos. Una lectura inválida se identifica en resumen, gráfico, tabla y detalle. Interrumpir la línea sin interpolar. Si varias muestras comparten una zona de selección, ofrecer una lista por instante antes de abrir la lectura individual. El panel conserva la ocurrencia, recepción, antigüedad al corte, calidad, fuente y configuración de esa muestra.
+
+### Recorrido de revisión
+
+Los datos del 3 y 4 de noviembre de 2026 son ficticios, en hora argentina. Los campos y cambios de estado de Figma recorren ejemplos preparados. La consulta libre, el refresco real y la gestión del foco en el navegador se comprobarán en la aplicación.
+
+1. Elegir un ancho en la guía. Comparar la apertura en curso con «Última sesión finalizada». En la sesión de las 23:55, acotar de 23:58 a 00:03 y comprobar que la última muestra visible sea la de las 00:02. Probar fechas invertidas y restablecer el ciclo completo.
+2. En escritorio, pasar el puntero por una muestra intermedia de la ficha, cambiar de punto y salir del gráfico. Confirmar que el detalle cambia y desaparece sin hacer clic. Repetir en el gráfico de la sesión. En tablet y móvil, tocar un punto o elegir una lectura del grupo. Contrastar con la tabla y el panel, incluido el cero al cierre y la calidad inválida.
+3. Abrir el historial desde la ficha y verificar que aparece el listado. Consultar por fecha, entrar a la sesión de las 23:55 y comprobar que comienza completa, incluida la lectura de las 00:04. Cambiar de variable y comparar antes y después de «Consultar». Volver mediante «Todas las sesiones» y repetir desde la segunda página sin filtro.
+4. Comparar los casos de sesión vacía, máquina sin sesiones, inicio desconocido, nuevo ciclo y pérdida de acceso desde la guía. Los atajos de demostración incluyen Intro en la guía, S para el selector y H para el listado desde la ficha, Esc para cerrar el panel y G para volver a la guía.
+
+En la aplicación, recorrer los controles en orden de lectura con Tab y Mayús+Tab, con foco visible. Permitir elección mediante teclado, activación con Intro o espacio y cierre con Esc. Al abrir un diálogo, trasladar el foco a su interior y al cerrar devolverlo al control de origen. Mantener alternativas por tabla o lista para cada punto, objetivos táctiles de al menos 44 × 44 px y mensajes de estado y error perceptibles sin depender del color.
 
 ## Base visual inicial
+
+Las secciones siguientes conservan la referencia de [#16](https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/16), sus capturas y su revisión. Las ventanas fijas pertenecen a esa versión. Para P1-06 se aplica el [refinamiento por sesiones](#refinamiento-de-p1-06).
 
 - Cuatro vistas: acceso, máquinas autorizadas, detalle de máquina e histórico.
 - Dos variables: RPM del motor y temperatura del refrigerante.

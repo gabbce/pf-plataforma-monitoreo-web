@@ -9,7 +9,8 @@ versiones de Node.js y npm.
 
 Los escenarios de períodos fijos corresponden a la base visual inicial.
 El [contrato de sesiones de trabajo](contratos/sesiones/README.md) describe
-el objetivo de P1-06, pendiente de adaptación visual e integración.
+la consulta de P1-06. La [referencia visual por sesiones](diseno/interfaces-p1.md#refinamiento-de-p1-06)
+está aprobada y queda pendiente su integración en la aplicación.
 
 ## Instalar y ejecutar
 
@@ -97,10 +98,12 @@ con `npm --prefix frontend exec -- playwright install chromium` y ejecuta
 verificar los estados de autorización, el reintento y la navegación.
 
 Abre Chrome a 360, 768 y 1366 px. Contrasta navegación, jerarquía visual,
-legibilidad y marca con la [guía de Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=13-3779)
+legibilidad y marca con la [guía inicial de Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=13-3779)
 y la [ficha de interfaces](diseno/interfaces-p1.md). En móvil activa la
 emulación táctil. Comprueba que el contenido se pueda leer y operar sin
-desplazamiento horizontal de la página.
+desplazamiento horizontal de la página. Para revisar P1-06 usa el
+[recorrido por sesiones](diseno/interfaces-p1.md#recorrido-de-revisión)
+con sus propios datos de ejemplo.
 
 En Compose, abre el chasis `000123` con una cuenta autorizada y recarga el
 detalle. Una cuenta sin asociación recibe un listado vacío y un acceso
