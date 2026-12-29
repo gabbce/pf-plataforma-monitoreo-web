@@ -22,7 +22,7 @@ type ReadingPanelProps = {
   chassis: string
   name: string
   reading: Measurement
-  asOf: number
+  asOf?: number
 }
 
 export function ReadingPanel({
@@ -98,10 +98,12 @@ export function ReadingDetails({
             <dt className="text-muted-foreground">Recepción</dt>
             <dd><time dateTime={reading.receivedAt}>{formatMeasurementTime(reading.receivedAt, true)}</time></dd>
           </div>
-          <div className="flex items-baseline justify-between gap-4 py-3">
-            <dt className="text-muted-foreground">Antigüedad</dt>
-            <dd>{formatAge(reading.occurredAt, asOf)}</dd>
-          </div>
+          {asOf !== undefined && (
+            <div className="flex items-baseline justify-between gap-4 py-3">
+              <dt className="text-muted-foreground">Antigüedad</dt>
+              <dd>{formatAge(reading.occurredAt, asOf)}</dd>
+            </div>
+          )}
         </dl>
       </section>
       <details className="border-t border-border pt-4 text-sm">

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
-import { MachineBreadcrumb } from '@/components/app-layout'
+import { MachinePage } from '@/components/app-layout'
 import { EmptyStatus, LoadingStatus, QueryError } from '@/components/query-feedback'
 import { SessionStatus } from '@/components/session-controls'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import { useQuery } from '@/use-query'
 import { WebError, type Interval, type Machine } from '@/web-data'
 import { sessionDates, type SessionPage, type SessionSource } from '@/work-sessions'
 import { SessionMeasurements } from '@/views/session-measurements'
+import { useWorkspaceControls } from '@/workspace-context'
 
 type Props = {
   machine: Machine
@@ -36,16 +37,24 @@ export type ListSelection = {
 
 const emptyDates = { from: '', to: '' }
 
+function listControls({ dates, range, page, asOf, selected }: ListSelection) {
+  return { dates, range, page, asOf, selected }
+}
+
 export default function SessionHistoryView({ machine, api, initialCut, sessionId, origins, remember, onDenied, onExpire }: Props) {
   const path = '/maquinas/' + encodeURIComponent(machine.chassis)
   const { key, state } = useLocation()
   // History entries carry only an opaque key. Filters and cuts stay in the authorized workspace.
   const origin = state?.origin
   const selection = origins[key] ?? origins[origin] ?? { dates: emptyDates, page: 1, asOf: initialCut }
+  const { resume, save } = useWorkspaceControls()
+  const cut = resume?.cut ?? selection.asOf ?? initialCut
+  useLayoutEffect(() => {
+    if (sessionId) save({ cut, list: origin && origins[origin] ? listControls(origins[origin]) : undefined })
+  }, [sessionId, cut, origin, origins, save])
 
   return (
-    <div className="grid min-w-0 gap-6 md:gap-8">
-      <MachineBreadcrumb chassis={machine.chassis} history />
+    <MachinePage chassis={machine.chassis} history>
       {sessionId ? (
         <>
           <div className="flex flex-wrap justify-between">
@@ -54,7 +63,7 @@ export default function SessionHistoryView({ machine, api, initialCut, sessionId
           </div>
           {/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sessionId)
             ? <SessionMeasurements key={key} machine={machine} api={api} id={sessionId}
-                asOf={selection.asOf ?? initialCut} onDenied={onDenied} onExpire={onExpire} />
+                asOf={cut} onDenied={onDenied} onExpire={onExpire} />
             : <EmptyStatus>La información solicitada ya no está disponible.</EmptyStatus>}
         </>
       ) : (
@@ -70,7 +79,7 @@ export default function SessionHistoryView({ machine, api, initialCut, sessionId
             onDenied={onDenied} onExpire={onExpire} />
         </>
       )}
-    </div>
+    </MachinePage>
   )
 }
 
@@ -79,8 +88,9 @@ function SessionList({ api, path, initial, remember, onDenied, onExpire }: Pick<
   initial: ListSelection
 }) {
   const { key } = useLocation()
+  const { resume, save } = useWorkspaceControls()
   const [selection, setSelection] = useState(initial)
-  const [draft, setDraft] = useState(selection.dates)
+  const [draft, setDraft] = useState(resume?.dates ?? selection.dates)
   const [error, setError] = useState('')
   const pending = draft.from !== selection.dates.from || draft.to !== selection.dates.to
   const load = useCallback(async (signal: AbortSignal) => {
@@ -91,6 +101,10 @@ function SessionList({ api, path, initial, remember, onDenied, onExpire }: Pick<
     return result
   }, [api, selection])
   const { state, retry } = useQuery(load)
+  const asOf = state.status === 'success' ? state.data.asOf : selection.asOf
+  useLayoutEffect(() => {
+    save({ list: { ...listControls(selection), asOf }, dates: draft })
+  }, [selection, asOf, draft, save])
   const failure = state.status === 'error' ? state.error : undefined
   const denied = failure?.status === 401 || failure?.status === 403 ? failure : undefined
   useEffect(() => {

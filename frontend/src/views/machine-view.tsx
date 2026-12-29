@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 
-import { MachineBreadcrumb } from '@/components/app-layout'
+import { MachinePage } from '@/components/app-layout'
 import { MeasurementChart } from '@/components/measurement-chart'
 import { PeriodSelector, type PeriodMinutes } from '@/components/period-selector'
 import { LoadingStatus, QueryError } from '@/components/query-feedback'
@@ -103,8 +103,7 @@ export default function MachineView({
   }
 
   return (
-    <div className="grid gap-6 md:gap-8">
-      <MachineBreadcrumb chassis={chassis} />
+    <MachinePage chassis={chassis}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="grid gap-1.5">
           <h1 className="text-3xl font-bold tracking-tight md:text-4xl">Chasis {chassis}</h1>
@@ -143,6 +142,6 @@ export default function MachineView({
           ))}
         </div>
       </section>
-    </div>
+    </MachinePage>
   )
 }

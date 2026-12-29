@@ -61,9 +61,12 @@ La actualización funciona con cualquier Station autorizada.
 Con inicio conocido, «Tiempo transcurrido» mide desde el inicio del ciclo
 en curso hasta el corte. Al finalizar se muestra la duración informada por
 Registros. Ninguna de las dos medidas acredita horas efectivas de motor.
-La antigüedad de la lectura se calcula desde su ocurrencia. La vigencia y
-el estado de la sesión provienen del servidor. El contacto por sí solo
-no renueva las mediciones ni confirma el fin de un ciclo.
+En curso, el resumen y el detalle muestran la antigüedad de la lectura
+desde su medición hasta el corte. El resumen indica además si sigue
+[vigente](../infrastructure/platform/README.md#vigencia-de-las-mediciones).
+Con finalización sin confirmar, solo se conserva la antigüedad en el resumen.
+Al finalizar el ciclo, se omiten ambas indicaciones. El último contacto
+por sí solo no renueva las mediciones ni confirma el fin de un ciclo.
 
 Al seleccionar una sesión anterior o aplicar un intervalo, la ficha sigue
 consultando ese ciclo. Si comienza otro, mantiene la selección y ofrece
@@ -107,10 +110,33 @@ en memoria, por lo que el consumo crece con la cantidad de muestras.
 la sesión elegida. «Volver al resumen» conserva el ciclo y el intervalo de
 la ficha mientras se permanece en la misma máquina.
 
-Posa el puntero sobre una muestra para leer su detalle. Con clic o toque
-abre el panel y, si varias muestras comparten la zona, elige una.
-También puedes usar las flechas y pulsar Intro en el gráfico o elegir
-«Consultar muestras». Escape cierra el panel y devuelve el foco al origen.
+En el histórico de una sesión, «Mostrar mediciones» despliega la tabla
+compacta. La paginación conserva el foco. Al consultar otra variable o
+período, la vista mantiene el resultado anterior con su encabezado mientras
+carga el nuevo conjunto. La serie y la tabla cambian juntas.
+
+### Explorar una tendencia
+
+Recorre el gráfico o su eje horizontal con el mouse. La guía vertical
+marca la muestra más próxima en el tiempo. El cuadro muestra hora, valor,
+unidad y calidad. Haz clic para abrir esa misma lectura y
+consultar la recepción, la fuente y la configuración aplicada.
+
+En una pantalla táctil, toca para abrir una lectura o desliza un dedo
+horizontalmente para explorar. Usa las flechas junto al contador para
+recorrer registros coincidentes y «Ver detalle» para abrir el seleccionado.
+Con teclado, enfoca el gráfico, recorre las muestras con las flechas
+izquierda y derecha y pulsa Intro. Escape cierra el panel y devuelve el
+foco al control que abrió el detalle.
+
+Arrastra con el mouse para ampliar un tramo o separa dos dedos sobre el
+gráfico. También puedes usar «Ampliar», «Reducir» y «Restablecer zoom».
+La ampliación es local y conserva los filtros, la tabla y el corte de la
+consulta. Las dos tendencias comparten el período consultado, pero puedes
+ampliar y restablecer cada una por separado.
+La actualización conserva la ampliación y el registro abierto mientras
+sigan siendo aplicables a la consulta.
+
 Un error recuperable permite reintentar. Ante sesión vencida o pérdida
 de permiso se retira el contenido de la máquina.
 

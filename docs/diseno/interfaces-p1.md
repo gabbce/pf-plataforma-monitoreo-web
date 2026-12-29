@@ -31,15 +31,17 @@ La [guía de sesiones en Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLb
 - El listado ordena los ciclos del más reciente al más antiguo. Las fechas locales de Argentina buscan por intersección, desde el comienzo del primer día hasta el comienzo exclusivo del día siguiente al último. Conservar página y filtros aplicados al entrar a una sesión y volver. Diferenciar una búsqueda sin coincidencias de un intervalo sin lecturas.
 - «Ver historial» («Historial» en móvil) y el atajo H abren «Histórico de sesiones» de la máquina. La consulta empieza por el listado, incluso si se estaba viendo una sesión con las tendencias recortadas. «Ver sesión» abre «Mediciones de la sesión» para el ciclo elegido, inicialmente completo, con RPM como primera variable. «Todas las sesiones» vuelve al listado de origen.
 - El detalle permite consultar todas las mediciones de la sesión, una variable a la vez, y acotar el intervalo dentro del ciclo. Editar variable, fechas o período conserva los resultados aplicados hasta «Consultar». Actualizar gráfico y tabla juntos. Paginar la tabla sin recortar la serie a la página visible.
-- En las tendencias y en el detalle de sesión, al posar el puntero sobre una muestra, mostrar junto a ella la hora de medición, valor y unidad o indicación de invalidez, calidad, recepción, antigüedad, fuente y configuración. No exigir clic ni desplazar el foco. Al salir, retirar la vista flotante. El clic permite mantener abierto el panel individual. Con entrada táctil, abrir por toque. Elegir el comportamiento por capacidad de entrada, también en equipos híbridos.
-- Conservar los ceros válidos. Una lectura inválida se identifica en resumen, gráfico, tabla y detalle. Interrumpir la línea sin interpolar. Si varias muestras comparten una zona de selección, ofrecer una lista por instante antes de abrir la lectura individual. El panel conserva la ocurrencia, recepción, antigüedad al corte, calidad, fuente y configuración de esa muestra.
+- En la ficha y en las mediciones de la sesión, explorar por posición horizontal en el gráfico o su eje temporal. La guía vertical y el cuadro opaco identifican el registro más próximo con instante, valor, unidad y calidad. El clic abre directamente la lectura resaltada. El panel amplía la información con recepción, fuente y configuración aplicada. Al salir del gráfico con el mouse, retirar el cuadro.
+- Distinguir el tipo de entrada en cada gesto. Un toque abre la lectura y un deslizamiento horizontal permite explorar. Las flechas del teclado y los controles táctiles recorren por ocurrencia e identificador todos los registros, incluso los coincidentes. Conservar los ceros válidos y distinguir las lecturas inválidas. Interrumpir la línea en lecturas inválidas y huecos conocidos.
+- Ampliar el intervalo horizontal con arrastre de mouse, pinza de dos dedos o botones accesibles. Mantener los ejes, las unidades y etiquetas legibles a cada escala. Cada tendencia de la ficha permite ampliar y restablecer su propia vista. Ambas comparten el período consultado. El zoom no altera el filtro ni el corte. Al refrescar la misma consulta, mantener el intervalo ampliado y el detalle por identidad del registro mientras corresponda.
+- En la aplicación conectada, la tabla de la sesión se presenta plegada con el total de mediciones. Al paginar o consultar, conservar el foco y la posición de lectura. Mostrar el último resultado con sus propios filtros hasta disponer del nuevo conjunto completo. Retirar los datos al perder la autorización.
 
 ### Recorrido de revisión
 
 Los datos del 3 y 4 de noviembre de 2026 son ficticios, en hora argentina. Los campos y cambios de estado de Figma recorren ejemplos preparados. La consulta libre, el refresco real y la gestión del foco en el navegador se comprobarán en la aplicación.
 
 1. Elegir un ancho en la guía. Comparar la apertura en curso con «Última sesión finalizada». En la sesión de las 23:55, acotar de 23:58 a 00:03 y comprobar que la última muestra visible sea la de las 00:02. Probar fechas invertidas y restablecer el ciclo completo.
-2. En escritorio, pasar el puntero por una muestra intermedia de la ficha, cambiar de punto y salir del gráfico. Confirmar que el detalle cambia y desaparece sin hacer clic. Repetir en el gráfico de la sesión. En tablet y móvil, tocar un punto o elegir una lectura del grupo. Contrastar con la tabla y el panel, incluido el cero al cierre y la calidad inválida.
+2. En escritorio, pasar el puntero por una muestra intermedia de la ficha, cambiar de punto y salir del gráfico. Confirmar que el detalle cambia y desaparece sin hacer clic. Repetir en el gráfico de la sesión. En la aplicación, probar en tablet y móvil el toque directo, el recorrido táctil de lecturas coincidentes y la pinza sin apertura del panel. Contrastar con la tabla y el panel, incluido el cero al cierre y la calidad inválida.
 3. Abrir el historial desde la ficha y verificar que aparece el listado. Consultar por fecha, entrar a la sesión de las 23:55 y comprobar que comienza completa, incluida la lectura de las 00:04. Cambiar de variable y comparar antes y después de «Consultar». Volver mediante «Todas las sesiones» y repetir desde la segunda página sin filtro.
 4. Comparar los casos de sesión vacía, máquina sin sesiones, inicio desconocido, nuevo ciclo y pérdida de acceso desde la guía. Los atajos de demostración incluyen Intro en la guía, S para el selector y H para el listado desde la ficha, Esc para cerrar el panel y G para volver a la guía.
 
@@ -68,7 +70,8 @@ Referencia visual elegida:
 ### Navegación y acceso
 
 - Recorrido: acceso → máquinas autorizadas → detalle → histórico.
-- El acceso presenta identificador de usuario, contraseña, acción de ingreso y mensaje de error genérico.
+- El formulario se centra en el espacio disponible debajo de la cabecera y permite desplazarse en pantallas bajas. Presenta usuario, contraseña, «Recordarme» opcional, acción de ingreso y mensaje de error genérico.
+- La ruta de navegación queda a 16 px de la cabecera y a 12 px del contenido siguiente. Autenticación y navegación conservan el mismo ancho máximo de página.
 - Después de ingresar se muestra la lista autorizada, aunque inicialmente contenga una sola máquina.
 - El listado identifica cada máquina por su chasis, preservando los ceros iniciales, muestra el último contacto y permite abrir su detalle.
 - La selección de máquina se mantiene al navegar entre detalle e histórico.
@@ -89,9 +92,9 @@ Referencia visual elegida:
 ### Detalle de variable
 
 - Se abre en un panel lateral en escritorio y una vista de ancho completo en móvil.
-- El detalle utiliza una cabecera con cierre, identificación de variable y chasis, un bloque de valor y calidad y filas alineadas para medición, recepción y antigüedad.
-- Presenta nombre, valor cuando sea válido, unidad, calidad, ocurrencia completa, recepción completa y antigüedad.
-- La antigüedad se calcula respecto de la ocurrencia; no se confunde con tiempo desde recepción ni con último contacto.
+- El detalle utiliza una cabecera con cierre, identificación de variable y chasis, un bloque de valor y calidad y filas alineadas para medición y recepción.
+- Presenta nombre, valor cuando sea válido, unidad, calidad, ocurrencia completa y recepción completa. La antigüedad figura en el detalle solo si la sesión está en curso.
+- La antigüedad se calcula desde la ocurrencia hasta el corte de la consulta. El resumen la muestra para la última lectura en curso y cuando la finalización sigue sin confirmar. En sesiones finalizadas se omiten la antigüedad y la vigencia.
 - Puede cerrarse sin perder el contexto del resumen.
 - Los metadatos conservan los valores y el contexto correspondientes al registro consultado.
 
@@ -112,7 +115,7 @@ Referencia visual elegida:
 - Sin máquinas autorizadas: mensaje específico, sin listado vacío ambiguo.
 - Sin mediciones o sin resultados en el período: mensaje contextual; ausencia no equivale a cero.
 - Dato inválido: no se presenta su número como una lectura utilizable. Se muestra una indicación textual y el detalle disponible; no se reemplaza silenciosamente por un valor válido anterior.
-- Dato desactualizado: se mantiene el último valor válido con su fecha y una indicación textual visible. La vigencia utiliza la regla aplicable del catálogo o configuración; este diseño no fija un umbral nuevo.
+- El resumen en curso muestra la vigencia por variable según la configuración de Registros. Una lectura desactualizada conserva su hora, calidad y valor si es válido. Sin regla aplicable, la vigencia es desconocida.
 - Una variable sin información no oculta la otra.
 - Los gráficos no conectan huecos ni registros inválidos como si hubiera continuidad. Los registros sujetos a revisión permanecen fuera de la consulta operativa normal.
 - Error de consulta: mensaje y acción «Reintentar». Si se conserva una consulta anterior, se identifica como anterior.

@@ -1,7 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useMatch, useNavigate } from 'react-router'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useMatch, useNavigate } from 'react-router'
 
-import { MachineBreadcrumb } from '@/components/app-layout'
+import { MachinePage } from '@/components/app-layout'
 import { EmptyStatus, LoadingStatus, QueryError } from '@/components/query-feedback'
 import { ReadingSummary } from '@/components/reading-summary'
 import { SessionPeriod, SessionSelector } from '@/components/session-controls'
@@ -13,6 +13,7 @@ import type { SessionSelection } from '@/session-refresh'
 import { sessionDomain, sessionSource, type SessionSource } from '@/work-sessions'
 import type { Interval, Machine, WebError } from '@/web-data'
 import type { ListSelection } from '@/views/session-history-view'
+import { useWorkspaceControls } from '@/workspace-context'
 
 const SessionHistoryView = lazy(() => import('@/views/session-history-view'))
 const MeasurementChart = lazy(() => import('@/components/measurement-chart').then(module => ({ default: module.MeasurementChart })))
@@ -21,6 +22,10 @@ type Props = { machine: Machine; onExpire: () => void; source?: SessionSource }
 
 export function MachineCatalogView(props: Props) {
   const [denied, setDenied] = useState<WebError>()
+  const { clear } = useWorkspaceControls()
+  useLayoutEffect(() => {
+    if (denied?.status === 403) clear()
+  }, [denied, clear])
   if (denied) return <QueryError error={denied} onExpire={props.onExpire} onRetry={() => {}} />
   return <SessionWorkspace {...props} onDenied={setDenied} />
 }
@@ -31,8 +36,17 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
   const path = '/maquinas/' + encodeURIComponent(chassis)
   const history = useMatch('/maquinas/:chassis/historico/:workSessionId?')
   const navigate = useNavigate()
-  const [selection, setSelection] = useState<SessionSelection>({})
-  const [origins, setOrigins] = useState<Record<string, ListSelection>>({})
+  const { key, state } = useLocation()
+  const { resume, save } = useWorkspaceControls()
+  const [selection, setSelection] = useState<SessionSelection>(resume?.selection ?? {})
+  const [zoom, setZoom] = useState(resume?.zoom)
+  const [origins, setOrigins] = useState<Record<string, ListSelection>>(() => {
+    const origin = history?.params.workSessionId ? state?.origin : key
+    return origin && resume?.list ? { [origin]: resume.list } : {}
+  })
+  useLayoutEffect(() => {
+    save({ selection, zoom })
+  }, [save, selection, zoom])
   const selector = useRef<HTMLButtonElement>(null)
   const sessionContent = useCallback((node: HTMLDivElement | null) => {
     if (!node) return
@@ -66,7 +80,9 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
   const { definitions, lastAuthenticatedContactAt } = view?.machine ?? machine
   const { asOf, latest, session, recent, readings, series } = view ?? {}
   const { range } = displayed
+  const query = [chassis, session?.workSessionId, range?.from, range?.to].join(':')
   const previous = session?.workSessionId !== latest?.workSessionId
+  const live = !previous && session?.status === 'IN_PROGRESS'
   const newCycle = previous && displayed.latestWhenSelected !== latest?.workSessionId
   const domain = session && series && asOf ? range ?? sessionDomain(session, asOf, series) : undefined
 
@@ -100,8 +116,7 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
   }
 
   return (
-    <div className="grid min-w-0 gap-6 md:gap-8">
-      <MachineBreadcrumb chassis={chassis} />
+    <MachinePage chassis={chassis}>
       <div className="grid grid-cols-[1fr_auto] items-center gap-1.5">
         <h1 className="text-2xl font-bold tracking-tight md:text-4xl">Chasis {chassis}</h1>
         <Button asChild className="min-h-11"><Link to={path + '/historico'} aria-label="Ver historial">
@@ -146,15 +161,21 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
                     <div className="md:row-start-1">
                       {readings && (
                         <ReadingSummary definition={definition} reading={readings.items.find(item => item.measurement.definitionId === definitionId)}
-                          chassis={chassis} asOf={Date.parse(asOf)} heading="h3" showAllStatuses onInspect={hold} />
+                          chassis={chassis} asOf={Date.parse(asOf)} heading="h3" showAllStatuses
+                          status={session.status} onInspect={hold} />
                       )}
                     </div>
                     {series && domain && (
                       <div className="min-w-0 md:row-start-3">
                         <Suspense fallback={<LoadingStatus>Cargando gráfico…</LoadingStatus>}>
-                          <MeasurementChart onInspect={hold}
+                          <MeasurementChart key={query} onInspect={hold}
+                            zoom={zoom?.query === query ? zoom.ranges[definitionId] : undefined}
+                            onZoom={range => setZoom(current => ({
+                              query,
+                              ranges: { ...(current?.query === query ? current.ranges : {}), [definitionId]: range },
+                            }))}
                             chassis={chassis} name={name} unit={unit} samples={toChartSamples(series[index], visibleGaps)}
-                            from={domain.from} to={domain.to} asOf={Date.parse(asOf)} />
+                            from={domain.from} to={domain.to} asOf={live ? Date.parse(asOf) : undefined} />
                         </Suspense>
                       </div>
                     )}
@@ -165,6 +186,6 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
           )}
         </section>
       )}
-    </div>
+    </MachinePage>
   )
 }

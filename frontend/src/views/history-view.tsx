@@ -1,7 +1,7 @@
 import { useCallback, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 
-import { MachineBreadcrumb } from '@/components/app-layout'
+import { MachinePage } from '@/components/app-layout'
 import { HistoryTable } from '@/components/history-table'
 import { MeasurementChart } from '@/components/measurement-chart'
 import { EmptyStatus, LoadingStatus, QueryError } from '@/components/query-feedback'
@@ -67,8 +67,7 @@ export default function HistoryView({
   }
 
   return (
-    <div className="grid gap-6 md:gap-8">
-      <MachineBreadcrumb chassis={chassis} history />
+    <MachinePage chassis={chassis} history>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="grid gap-1.5">
           <h1 className="text-3xl font-bold tracking-tight md:text-4xl">Histórico</h1>
@@ -138,7 +137,6 @@ export default function HistoryView({
                 .filter(t => t >= applied.from && t < applied.to))}
               from={applied.from}
               to={applied.to}
-              asOf={Date.parse(state.data.asOf)}
             />
             <HistoryTable
               definition={definition}
@@ -150,6 +148,6 @@ export default function HistoryView({
           </>
         )}
       </section>
-    </div>
+    </MachinePage>
   )
 }

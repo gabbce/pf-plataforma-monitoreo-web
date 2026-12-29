@@ -3,6 +3,7 @@ package ar.edu.utn.frsf.pfc.records.storage;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +22,8 @@ import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 import static com.mongodb.client.model.Aggregates.limit;
@@ -40,27 +43,32 @@ import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.set;
 
 @Component
+@EnableConfigurationProperties(MeasurementReads.FreshnessThresholds.class)
 public final class MeasurementReads {
 
     static final String STATE_COLLECTION = "record_visibility";
     private static final String STATE_ID = "latest";
     private static final String OPERATIONAL = "OPERATIONAL";
-    private static final List<String> DEFINITIONS = List.of("engine.rpm", "engine.coolant_temperature");
+    private static final String RPM = "engine.rpm";
+    private static final String COOLANT = "engine.coolant_temperature";
+    private static final List<String> DEFINITIONS = List.of(RPM, COOLANT);
     private static final long MICROS_PER_SECOND = 1_000_000;
 
     private final MongoCollection<Document> originals;
     private final MongoCollection<Document> stateCollection;
     private final MongoCollection<Document> activity;
     private final Clock clock;
+    private final FreshnessThresholds thresholds;
     private boolean prepared;
 
     @Autowired
     public MeasurementReads(MongoClient client, @Value("${spring.mongodb.database}") String database,
-            @Value("${pfc.records.storage-operation-timeout-ms:5000}") long timeoutMillis) {
-        this(client.getDatabase(database), Clock.systemUTC(), timeoutMillis);
+            @Value("${pfc.records.storage-operation-timeout-ms:5000}") long timeoutMillis,
+            FreshnessThresholds thresholds) {
+        this(client.getDatabase(database), Clock.systemUTC(), timeoutMillis, thresholds);
     }
 
-    MeasurementReads(MongoDatabase database, Clock clock, long timeoutMillis) {
+    MeasurementReads(MongoDatabase database, Clock clock, long timeoutMillis, FreshnessThresholds thresholds) {
         if (timeoutMillis <= 0) {
             throw new IllegalArgumentException("The storage operation timeout must be positive");
         }
@@ -70,6 +78,7 @@ public final class MeasurementReads {
         this.stateCollection = durable.getCollection(STATE_COLLECTION);
         this.activity = durable.getCollection(WorkSessionStore.ACTIVITY);
         this.clock = clock;
+        this.thresholds = thresholds;
     }
 
     // In P1 one Records process orders cuts, publication and session writes on this monitor.
@@ -196,7 +205,9 @@ public final class MeasurementReads {
             var document = originals.find(id == null ? visible : and(visible, sessionFilter(id)))
                     .sort(descending("occurredAtSecond", "occurredAtNano", "recordId")).first();
             if (document != null) {
-                items.add(new LatestMeasurement(measurement(document), Freshness.UNKNOWN));
+                var measurement = measurement(document);
+                items.add(new LatestMeasurement(measurement,
+                        thresholds.evaluate(definition, measurement.occurredAt(), cut)));
             }
         }
         return new Latest(cut, List.copyOf(items));
@@ -402,6 +413,27 @@ public final class MeasurementReads {
     }
 
     public enum Freshness {
-        UNKNOWN
+        CURRENT, STALE, UNKNOWN
+    }
+
+    @ConfigurationProperties("pfc.records.freshness")
+    record FreshnessThresholds(Duration rpm, Duration coolant) {
+        FreshnessThresholds {
+            if (rpm != null && !rpm.isPositive() || coolant != null && !coolant.isPositive()) {
+                throw new IllegalArgumentException("Measurement freshness thresholds must be positive");
+            }
+        }
+
+        Freshness evaluate(String definition, Instant occurredAt, Instant asOf) {
+            var threshold = switch (definition) {
+                case RPM -> rpm;
+                case COOLANT -> coolant;
+                default -> null;
+            };
+            if (threshold == null || occurredAt.isAfter(asOf)) {
+                return Freshness.UNKNOWN;
+            }
+            return Duration.between(occurredAt, asOf).compareTo(threshold) < 0 ? Freshness.CURRENT : Freshness.STALE;
+        }
     }
 }

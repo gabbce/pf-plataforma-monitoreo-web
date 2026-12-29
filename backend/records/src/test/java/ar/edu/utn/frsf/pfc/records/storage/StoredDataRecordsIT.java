@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import ar.edu.utn.frsf.pfc.records.station.DataContextClient.Context;
 import ar.edu.utn.frsf.pfc.records.station.DataContextClient.TimeValidity;
+import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.Freshness;
+import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.FreshnessThresholds;
 import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.HistoryQuery;
 import ar.edu.utn.frsf.pfc.records.storage.MeasurementReads.Measurement;
 import ar.edu.utn.frsf.pfc.records.storage.StoredDataRecords.Result;
@@ -908,6 +910,35 @@ class StoredDataRecordsIT {
     }
 
     @Test
+    void evaluatesFreshnessFromOccurrenceAtTheRequestedCutForEachDefinition() {
+        var time = FIRST_RECEIPT.truncatedTo(ChronoUnit.SECONDS);
+        var clock = new MutableClock(time.plusSeconds(50));
+        var thresholds = new FreshnessThresholds(Duration.ofMinutes(1), Duration.ofMinutes(2));
+        var reads = new MeasurementReads(client.getDatabase("records"), clock, 2000, thresholds);
+        var store = sessions(reads, clock);
+        var queries = new WorkSessionReads(store, reads);
+        var coolant = "engine.coolant_temperature";
+        var temperature = new Context("embolsadora", coolant, "engine", "NUMBER", "°C", "sensor-b");
+        assertThat(store.store(data("rpm", 1, time, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
+        var missing = Original.data(new DataRecord(2, "000123", "missing", "station-a", 2, coolant, "engine",
+                time, TimeValidity.VALID, "config-b", new DataRecord.Payload(null, "°C", DataRecord.Quality.MISSING)),
+                A, 1);
+        assertThat(store.store(missing, temperature).status()).isEqualTo(STORED);
+        clock.set(time.plusSeconds(59));
+        var first = queries.measurements("000123", A, null);
+        assertThat(first.items()).extracting(MeasurementReads.LatestMeasurement::freshness)
+                .containsExactly(Freshness.CURRENT, Freshness.CURRENT);
+
+        clock.set(time.plusSeconds(60));
+        var latest = reads.latest("000123");
+        assertThat(latest.items()).extracting(MeasurementReads.LatestMeasurement::freshness)
+                .containsExactly(Freshness.STALE, Freshness.CURRENT);
+        assertThat(latest.items().getLast().measurement().quality()).isEqualTo(DataRecord.Quality.MISSING);
+        assertThat(queries.measurements("000123", A, latest.asOf())).isEqualTo(latest);
+        assertThat(queries.measurements("000123", A, first.asOf())).isEqualTo(first);
+    }
+
+    @Test
     void freezesBothSeriesAndSessionStateAcrossDelayedDeliveryAndRestart() {
         var clock = new MutableClock(FIRST_RECEIPT.truncatedTo(ChronoUnit.SECONDS));
         var reads = readings(clock);
@@ -1050,7 +1081,7 @@ class StoredDataRecordsIT {
     }
 
     private static MeasurementReads readings(Clock clock) {
-        return new MeasurementReads(client.getDatabase("records"), clock, 2000);
+        return new MeasurementReads(client.getDatabase("records"), clock, 2000, new FreshnessThresholds(null, null));
     }
 
     private static MongoCollection<Document> visibilityState() {

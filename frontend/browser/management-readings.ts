@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test, type TestContext } from 'node:test'
 
-import { chromium, type Browser, type Page } from 'playwright'
+import { chromium, type Browser, type Locator, type Page } from 'playwright'
 import { createServer, type ViteDevServer } from 'vite'
 
 import machineExample from '../../docs/contratos/web/ejemplos/machine-detail.json' with { type: 'json' }
@@ -48,11 +48,12 @@ function matchesQuery(item: { definitionId: string; occurredAt: string }, query:
 
 async function openPage(context: TestContext, hasTouch = false) {
   assert.ok(browser)
-  const page = await browser.newPage({ hasTouch })
-  page.setDefaultTimeout(6_000)
-  context.after(() => page.context().close())
+  const workspace = await browser.newContext({ hasTouch })
+  workspace.setDefaultTimeout(10_000)
+  workspace.setDefaultNavigationTimeout(20_000)
+  context.after(() => workspace.close())
 
-  await page.route('**/api/v1/**', async (route) => {
+  await workspace.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url())
     const method = route.request().method()
     if (url.pathname.includes('/work-sessions')) {
@@ -94,7 +95,7 @@ async function openPage(context: TestContext, hasTouch = false) {
         await route.fulfill({ status: 404 })
     }
   })
-  return page
+  return workspace.newPage()
 }
 
 function openDetail(page: Page) {
@@ -208,6 +209,16 @@ test('late latest readings remain hidden after sign-out', { timeout: 15_000 }, a
   await page.getByRole('heading', { name: 'Ingresar' }).waitFor()
 })
 
+async function expandMeasurements(page: Page) {
+  const show = page.getByRole('button', { name: /^Mostrar mediciones/ })
+  await show.waitFor()
+  assert.equal(await page.getByRole('table').count(), 0)
+  await show.click()
+  await page.getByRole('table').waitFor()
+}
+
+const explorer = 'g[aria-label^="Explorar muestras"]'
+
 for (const width of [360, 768, 1366]) {
   test('session selection, endpoint sample and return from history at ' + width, async context => {
     const page = await openPage(context, width === 360)
@@ -217,6 +228,7 @@ for (const width of [360, 768, 1366]) {
     await selector.click()
     await page.getByRole('option', { name: /Finalizada/ }).click()
     await page.getByText('Resumen histórico').waitFor()
+    assert.equal(await page.getByText(/Medición hace|Vigencia desconocida|^Vigente$|Desactualizada/).count(), 0)
     const rpm = page.locator('figure[aria-label="Tendencia de RPM del motor"]')
     const zero = rpm.locator('.recharts-dot')
     await zero.waitFor()
@@ -229,13 +241,18 @@ for (const width of [360, 768, 1366]) {
       await zero.hover()
       const tip = page.getByRole('tooltip')
       await tip.getByText('0 rpm').waitFor()
-      await tip.getByText(/Fuente · rpm-a/).waitFor()
+      await tip.locator('time[datetime="' + previous.value.session.endedAt + '"]').waitFor()
+      const text = await tip.innerText()
+      assert.match(text, /15\/01\/2026.*09:03:00/)
+      assert.match(text, /Válida/)
+      assert.doesNotMatch(text, /Antigüedad|8 min/)
+      assert.doesNotMatch(text, /Fuente|rpm-a|Configuración|cfg-a|Recepción|09:03:02/)
       await page.mouse.move(0, 0)
       await tip.waitFor({ state: 'hidden' })
       await zero.click()
       await page.getByRole('dialog').waitFor()
       await page.keyboard.press('Escape')
-      await page.locator('g[aria-label^="Explorar muestras"]:focus').waitFor()
+      await rpm.locator(explorer + ':focus').waitFor()
     }
     await page.getByRole('button', { name: 'Sesión completa', exact: true }).click()
     await page.getByLabel('Desde', { exact: true }).fill('2026-01-15T09:03')
@@ -253,20 +270,32 @@ for (const width of [360, 768, 1366]) {
     await page.getByRole('combobox', { name: 'Variable' }).getByText('RPM del motor').waitFor()
     await page.getByRole('combobox', { name: 'Período' }).getByText('Sesión completa').waitFor()
     await zero.waitFor()
+    assert.equal(await zero.getAttribute('data-record-id'), previousHistory.value.items[0].recordId)
+    if (width === 360) await zero.tap()
+    else await zero.click()
+    const panel = page.getByRole('dialog')
+    await panel.getByText('Contexto del registro').click()
+    await panel.getByText('rpm-a', { exact: true }).waitFor()
+    const chartDetails = await panel.innerText()
+    assert.doesNotMatch(chartDetails, /Antigüedad/)
+    assert.match(chartDetails, /Recepción/)
+    await page.keyboard.press('Escape')
+    await rpm.locator(explorer + ':focus').waitFor()
+    await expandMeasurements(page)
     const row = page.getByRole('row').filter({ hasText: '0 rpm' })
     const trigger = row.getByRole('button')
     if (width === 360) await row.tap({ position: { x: 12, y: 22 } })
     else await trigger.press('Enter')
-    const panel = page.getByRole('dialog')
     await panel.locator('time[datetime="' + previous.value.session.endedAt + '"]').waitFor()
     await panel.getByText('Contexto del registro').click()
     await panel.getByText('cfg-a', { exact: true }).waitFor()
+    assert.equal(await panel.innerText(), chartDetails)
     await page.keyboard.press('Escape')
     await row.locator('button:focus').waitFor()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
     await page.getByRole('link', { name: 'Volver al resumen' }).click()
     await rpm.getByText('Sin mediciones en este período.').waitFor()
-    await page.getByRole('button', { name: 'Restablecer' }).click()
+    await page.getByRole('button', { name: 'Restablecer', exact: true }).click()
     await zero.waitFor()
     await page.getByRole('button', { name: 'Volver a la actual' }).click()
     await page.getByText('En curso', { exact: true }).waitFor()
@@ -360,6 +389,47 @@ test('a live refresh publishes a complete cut, keeps the chart and preserves the
   await next
 })
 
+test('live zoom and detail follow the same record after insertion at the same instant', async context => {
+  const { page, chart } = await openLiveSummary(context)
+  const asOf = '2026-01-15T12:11:03Z'
+  const sample = latestExample.value.items[0].measurement
+  const late = {
+    ...sample, recordId: '00000000-0000-4000-8000-000000000009', value: 900,
+    receivedAt: '2026-01-15T12:11:02Z', context: { ...sample.context, sourceId: 'rpm-late' },
+  }
+  await page.route(url => url.pathname.startsWith(sessionsPath), route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (pathname === sessionsPath + '/latest') return route.fulfill({ json: { ...current.value, asOf } })
+    if (searchParams.get('asOf') !== asOf) return route.fulfill({ status: 400 })
+    if (pathname === sessionsPath) return route.fulfill({ json: { ...sessions.value, asOf } })
+    if (pathname === latestPath) return route.fulfill({ json: { ...latestExample.value, asOf } })
+    const items = searchParams.get('definitionId') === sample.definitionId
+      ? [late, sample] : [latestExample.value.items[1].measurement]
+    return route.fulfill({ json: { asOf, items, total: items.length, size: 100, page: 1 } })
+  })
+  const full = await chartWindow(chart)
+  await chart.getByRole('button', { name: 'Ampliar' }).press('Enter')
+  const zoom = await chartWindow(chart)
+  assert.ok(zoom.to - zoom.from < full.to - full.from)
+  const other = page.getByRole('figure', { name: 'Tendencia de Temperatura del refrigerante' })
+  assert.deepEqual(await chartWindow(other), full)
+  await other.getByRole('button', { name: 'Ampliar' }).press('Enter')
+  await other.getByRole('button', { name: 'Ampliar' }).press('Enter')
+  const coolantZoom = await chartWindow(other)
+  assert.notDeepEqual(coolantZoom, zoom)
+  await chart.locator(explorer).press('Enter')
+  const panel = page.getByRole('dialog')
+  await panel.getByText('Contexto del registro').click()
+  await page.clock.runFor(3_000)
+  await chart.locator('.recharts-dot[data-record-id="' + late.recordId + '"]').waitFor()
+  assert.deepEqual(await chartWindow(chart), zoom)
+  await panel.getByText(sample.context.sourceId, { exact: true }).waitFor()
+  await panel.getByText('2 min 3 s', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'hidden' })
+  assert.deepEqual(await chartWindow(other), coolantZoom)
+})
+
 test('without new samples the same cycle follows server activity, age, freshness and late closure', async context => {
   const { page, chart } = await openLiveSummary(context)
   const rpm = latestExample.value.items[0]
@@ -397,10 +467,14 @@ test('without new samples the same cycle follows server activity, age, freshness
     status = state
     endedAt = end && '2026-01-15T' + end + 'Z'
     await page.clock.runFor(3_000)
-    await panel.getByText(age, { exact: true }).waitFor()
     await page.getByText(label, { exact: true }).waitFor()
-    await page.getByText('Vigencia desconocida', { exact: true }).waitFor()
-    await page.getByText('Desactualizada', { exact: true }).waitFor()
+    const live = state === 'IN_PROGRESS'
+    if (live) await panel.getByText(age, { exact: true }).waitFor()
+    else assert.equal(await panel.getByText('Antigüedad').count(), 0)
+    if (state === 'FINISHED') assert.equal(await page.getByText(/Medición hace/).count(), 0)
+    else await page.getByText('Medición hace ' + age + ' ·').first().waitFor()
+    assert.equal(await page.getByText('Vigencia desconocida', { exact: true }).count(), live ? 1 : 0)
+    assert.equal(await page.getByText('Desactualizada', { exact: true }).count(), live ? 1 : 0)
     assert.equal(await chart.locator('.recharts-dot').count(), 1)
   }
 })
@@ -613,27 +687,220 @@ test('no sessions never falls back to machine readings or series', async context
   assert.deepEqual(calls, [])
 })
 
-test('touch separates overlapping samples, opens the chosen reading and restores focus', async context => {
-  const page = await openPage(context, true)
-  await page.setViewportSize({ width: 360, height: 800 })
+async function openWithOverlaps(context: TestContext, width: number, freezeRefresh = false) {
+  const page = await openPage(context, width !== 1366)
+  if (freezeRefresh) {
+    // Isolate user-triggered requests from the independent three-second live refresh.
+    await page.clock.install({ time: new Date(current.value.asOf) })
+  }
+  await page.setViewportSize({ width, height: 800 })
   const sample = latestExample.value.items[0].measurement
-  const items = [sample, { ...sample, recordId: 'second', context: { ...sample.context, sourceId: 'rpm-second' } }]
+  const first = {
+    ...sample, recordId: '00000000-0000-4000-8000-000000000009', value: 890,
+    occurredAt: '2026-01-15T12:06:00Z', receivedAt: '2026-01-15T12:06:05Z',
+  }
+  const last = {
+    ...sample, recordId: '00000000-0000-4000-8000-000000000011',
+    context: { ...sample.context, sourceId: 'rpm-second' },
+  }
+  const items = [first, sample, last]
   await page.route(url => url.pathname.endsWith('/measurements/history') &&
     url.searchParams.get('definitionId') === sample.definitionId, route =>
-    route.fulfill({ json: { asOf: current.value.asOf, items, total: 2, size: 100, page: 1 } }))
+    route.fulfill({ json: { asOf: current.value.asOf, items, total: items.length, size: 100, page: 1 } }))
   await openDetail(page)
   const chart = page.getByRole('figure', { name: 'Tendencia de RPM del motor' })
-  await chart.locator('.recharts-dot').last().tap()
-  const group = page.getByRole('listbox', { name: 'Muestras cercanas de RPM del motor' })
-  await group.waitFor()
-  const options = group.getByRole('option')
-  assert.equal(await options.count(), 2)
-  await options.last().tap()
+  await chart.locator('.recharts-dot').nth(2).waitFor()
+  const plot = chart.locator('rect[data-plot]')
+  await plot.scrollIntoViewIfNeeded()
+  const box = await plot.boundingBox()
+  assert.ok(box)
+  const tip = (reading: typeof sample) => chart.locator('[role="tooltip"][data-record-id="' + reading.recordId + '"]')
+  return { page, chart, first, sample, last, box, tip }
+}
+
+test('a click moving across dense readings opens the highlighted record at release', async context => {
+  const page = await openPage(context)
+  await page.setViewportSize({ width: 1366, height: 820 })
+  const sample = latestExample.value.items[0].measurement
+  const second = { ...sample, recordId: '00000000-0000-4000-8000-000000000011', occurredAt: '2026-01-15T12:09:02Z' }
+  await page.route(url => url.pathname.endsWith('/measurements/history') &&
+    url.searchParams.get('definitionId') === sample.definitionId, route =>
+    route.fulfill({ json: { asOf: current.value.asOf, items: [sample, second], total: 2, size: 100, page: 1 } }))
+  await openDetail(page)
+  const chart = page.getByRole('figure', { name: 'Tendencia de RPM del motor' })
+  const dots = chart.locator('.recharts-dot')
+  await dots.first().scrollIntoViewIfNeeded()
+  const a = await dots.first().boundingBox()
+  const b = await dots.last().boundingBox()
+  assert.ok(a && b && b.x > a.x && b.x - a.x < 5)
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+  await chart.locator('[role="tooltip"][data-record-id="' + second.recordId + '"]').waitFor()
+  await page.mouse.up()
+  await page.getByRole('dialog').locator('time[datetime="' + second.occurredAt + '"]').waitFor()
+})
+
+test('a transient error retains the published variable, chart and table until retry', async context => {
+  const page = await openPage(context)
+  await page.goto(baseUrl + '/#/maquinas/000123/historico')
+  await page.getByRole('link', { name: /Finalizada.*Ver sesión/ }).click()
+  await expandMeasurements(page)
+  const pending = Promise.withResolvers<void>()
+  await page.route(url => url.pathname === previousSeries, async route => {
+    await pending.promise
+    await route.fulfill({ status: 500 })
+  }, { times: 1 })
+  await page.getByRole('combobox', { name: 'Variable' }).click()
+  await page.getByRole('option', { name: 'Temperatura del refrigerante' }).click()
+  await page.getByRole('button', { name: 'Consultar', exact: true }).click()
+  const rpm = page.getByRole('figure', { name: 'Tendencia de RPM del motor' })
+  await page.getByText('Cargando mediciones…').waitFor()
+  assert.ok(await rpm.isVisible())
+  pending.resolve()
+  await page.getByText('Se conserva la consulta anterior.').waitFor()
+  assert.ok(await rpm.isVisible())
+  assert.ok(await page.getByRole('row').filter({ hasText: '0 rpm' }).isVisible())
+  await page.getByRole('button', { name: 'Reintentar' }).click()
+  await page.getByRole('heading', { name: /Temperatura del refrigerante/ }).waitFor()
+  assert.equal(await rpm.count(), 0)
+})
+
+test('hover reaches the X axis and click or keyboard opens the highlighted record', async context => {
+  const { page, chart, first, sample, last, box, tip } = await openWithOverlaps(context, 1366)
+  const group = chart.locator(explorer)
+  const dots = chart.locator('.recharts-dot')
+  await dots.first().hover()
+  await tip(first).waitFor()
+  const dot = await dots.last().boundingBox()
+  assert.ok(dot)
+  const x = dot.x + dot.width / 2
+  const y = box.y + box.height - 4
+  await page.mouse.move(x, y)
+  await tip(sample).waitFor()
+  const guide = chart.locator('line[data-guide]')
+  assert.equal(await guide.getAttribute('x1'), await guide.getAttribute('x2'))
+  assert.equal(await guide.getAttribute('x1'), await dots.last().getAttribute('cx'))
+  await page.mouse.click(x, y)
   const panel = page.getByRole('dialog')
+  await panel.getByText('Contexto del registro').click()
+  await panel.getByText(sample.context.sourceId, { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await chart.locator(explorer + ':focus').waitFor()
+  await page.mouse.move(0, 0)
+  await group.press('Escape')
+  await group.press('ArrowRight')
+  await tip(first).waitFor()
+  await group.press('ArrowRight')
+  await tip(sample).waitFor()
+  await group.press('ArrowRight')
+  await tip(last).waitFor()
+  await group.press('Enter')
+  await panel.getByText('Contexto del registro').click()
+  await panel.getByText(last.context.sourceId, { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await chart.locator(explorer + ':focus').waitFor()
+  await group.press('ArrowLeft')
+  await chart.getByRole('tooltip').waitFor()
+  await group.press('Escape')
+  await chart.getByRole('tooltip').waitFor({ state: 'hidden' })
+})
+
+async function touchGesture(page: Page, box: { x: number; y: number; width: number; height: number },
+  start: number[], end: number[]) {
+  const session = await page.context().newCDPSession(page)
+  const points = (positions: number[]) => positions.map((position, id) => ({
+    id, x: box.x + box.width * position, y: box.y + box.height / 2,
+  }))
+  try {
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(start) })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(end) })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally {
+    await session.detach()
+  }
+}
+
+test('swipe and tactile controls separate overlapping readings, while tap opens directly', async context => {
+  const { page, chart, first, sample, last, box, tip } = await openWithOverlaps(context, 360)
+  await touchGesture(page, box, [0.67], [0.17])
+  await tip(first).waitFor()
+  const panel = page.getByRole('dialog')
+  assert.equal(await panel.count(), 0)
+  const next = chart.getByRole('button', { name: 'Muestra siguiente' })
+  const control = await next.boundingBox()
+  assert.ok(control)
+  await touchGesture(page, control, [0.2], [0.8])
+  assert.ok(await tip(first).isVisible())
+  await next.tap()
+  await tip(sample).waitFor()
+  await next.tap()
+  await tip(last).waitFor()
+  await chart.getByRole('button', { name: 'Muestra anterior' }).tap()
+  await tip(sample).waitFor()
+  await next.tap()
+  await chart.getByRole('button', { name: 'Ver detalle' }).tap()
   await panel.getByText('Contexto del registro').tap()
   await panel.getByText('rpm-second', { exact: true }).waitFor()
   await panel.getByRole('button', { name: 'Cerrar' }).tap()
-  await chart.locator('g[aria-label^="Explorar muestras"]:focus').waitFor()
+  await chart.locator('button:focus').filter({ hasText: 'Ver detalle' }).waitFor()
+  await chart.locator('.recharts-dot').first().tap()
+  await panel.locator('time[datetime="' + first.occurredAt + '"]').waitFor()
+})
+
+async function chartWindow(chart: Locator) {
+  const from = Number(await chart.getAttribute('data-from'))
+  const to = Number(await chart.getAttribute('data-to'))
+  assert.ok(from > 0 && to > from)
+  return { from, to }
+}
+
+test('hybrid pinch, drag and buttons zoom independently without opening a sheet', async context => {
+  const { page, chart, box } = await openWithOverlaps(context, 768, true)
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 500)))
+  const other = page.getByRole('figure', { name: 'Tendencia de Temperatura del refrigerante' })
+  const full = await chartWindow(chart)
+  const queries: string[] = []
+  page.on('request', request => {
+    if (request.url().includes('/measurements/history')) queries.push(request.url())
+  })
+  const reset = chart.getByRole('button', { name: 'Restablecer zoom' })
+  async function verifyZoom() {
+    const zoom = await chartWindow(chart)
+    assert.ok(zoom.from > full.from && zoom.to < full.to)
+    assert.deepEqual(await chartWindow(other), full)
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    return zoom.to - zoom.from
+  }
+  await touchGesture(page, box, [0.35, 0.65], [0.2, 0.8])
+  await verifyZoom()
+  await reset.tap()
+  assert.deepEqual(await chartWindow(other), full)
+
+  const plot = chart.locator('rect[data-plot]')
+  await plot.scrollIntoViewIfNeeded()
+  const area = await plot.boundingBox()
+  assert.ok(area)
+  const y = area.y + area.height / 2
+  await page.mouse.move(area.x + area.width * 0.2, y)
+  await page.mouse.down()
+  await page.mouse.move(area.x + area.width * 0.8, y, { steps: 5 })
+  await page.mouse.up()
+  const dragged = await verifyZoom()
+  await chart.getByRole('button', { name: 'Ampliar' }).press('Enter')
+  const narrower = await verifyZoom()
+  assert.ok(narrower < dragged)
+  const rpmZoom = await chartWindow(chart)
+  await other.getByRole('button', { name: 'Ampliar' }).click()
+  const coolantZoom = await chartWindow(other)
+  assert.notDeepEqual(coolantZoom, full)
+  assert.deepEqual(await chartWindow(chart), rpmZoom)
+  await reset.click()
+  assert.deepEqual(await chartWindow(chart), full)
+  assert.deepEqual(await chartWindow(other), coolantZoom)
+  await other.getByRole('button', { name: 'Reducir' }).click()
+  assert.deepEqual(await chartWindow(other), full)
+  assert.deepEqual(queries, [])
 })
 
 test('the latest unconfirmed cycle has no inherited measurements and a separate machine contact', async context => {
@@ -738,6 +1005,7 @@ test('date search uses both local midnights and restores the filtered page and c
   assert.equal(second.get('page'), '2')
   assert.equal(second.get('asOf'), cutoff)
   await previousLink.click()
+  await expandMeasurements(page)
   await page.getByRole('row').filter({ hasText: '0 rpm' }).waitFor()
   assert.ok(detailCuts.length >= 2)
   assert.ok(detailCuts.every(cut => cut === cutoff))
@@ -756,8 +1024,20 @@ test('date search uses both local midnights and restores the filtered page and c
   assert.equal(queries.at(-1)!.has('from') || queries.at(-1)!.has('to'), false)
 })
 
+async function activateWithoutJump(page: Page, button: Locator, ready: Locator) {
+  await button.scrollIntoViewIfNeeded()
+  await button.focus()
+  const before = await page.evaluate(() => scrollY)
+  assert.ok(before > 0)
+  await button.press('Enter')
+  await ready.waitFor()
+  assert.ok(await button.evaluate(element => element === document.activeElement))
+  assert.ok(Math.abs(await page.evaluate(() => scrollY) - before) <= 1)
+}
+
 test('one complete chart spans server and table pages until a new variable and interval are applied', async context => {
   const page = await openPage(context)
+  await page.setViewportSize({ width: 360, height: 600 })
   const session = {
     ...previous.value.session,
     startedAt: '2026-01-15T02:50:00Z', endedAt: '2026-01-15T03:10:00Z', durationSeconds: 1200,
@@ -796,15 +1076,15 @@ test('one complete chart spans server and table pages until a new variable and i
   const dots = chart.locator('.recharts-dot')
   await dots.last().waitFor()
   assert.equal(await dots.count(), 21)
+  await expandMeasurements(page)
   assert.equal(await page.locator('tbody tr').count(), 20)
   // StrictMode can abort the initial mount after the first request has reached the server.
   assert.deepEqual([...new Set(requests.map(query => query.get('page')))], ['1', '2'])
   const beforeEdit = requests.length
   assert.ok(requests.every(query => query.get('asOf') === current.value.asOf &&
     query.get('definitionId') === 'engine.rpm' && !query.has('from') && !query.has('to')))
-  await page.getByRole('button', { name: 'Siguiente' }).click()
   const zero = page.getByRole('row').filter({ hasText: '0 rpm' })
-  await zero.waitFor()
+  await activateWithoutJump(page, page.getByRole('button', { name: 'Siguiente', exact: true }), zero)
   assert.equal(await page.locator('tbody tr').count(), 1)
   await page.getByRole('combobox', { name: 'Variable' }).click()
   await page.getByRole('option', { name: 'Temperatura del refrigerante' }).click()
@@ -821,8 +1101,12 @@ test('one complete chart spans server and table pages until a new variable and i
   assert.equal(requests.length, beforeEdit)
   assert.equal(await dots.count(), 21)
   assert.ok(await zero.isVisible())
-  await run.click()
-  await page.getByRole('row').filter({ hasText: '55 °C' }).waitFor()
+  const response = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === previousSeries && url.searchParams.get('definitionId') === 'engine.coolant_temperature'
+  })
+  await activateWithoutJump(page, run, page.getByRole('row').filter({ hasText: '55 °C' }))
+  assert.equal(await (await response).finished(), null)
   await page.getByRole('figure', { name: 'Tendencia de Temperatura del refrigerante' }).locator('.recharts-dot').waitFor()
   assert.equal(await chart.count(), 0)
   assert.equal(requests.length, beforeEdit + 1)
@@ -895,6 +1179,7 @@ test('back and forward retain each list origin and the cutoff used to open its m
     await page.getByRole('button', { name: 'Consultar', exact: true }).click()
     await page.getByText((14 + index) + '/01/2026 – 15/01/2026', { exact: true }).waitFor()
     await row.click()
+    await expandMeasurements(page)
     await reading.waitFor()
     assert.equal(lastCut, cuts[index])
     if (!index) await all.click()
@@ -903,12 +1188,14 @@ test('back and forward retain each list origin and the cutoff used to open its m
   await row.waitFor()
   assert.equal(await from.inputValue(), '2026-01-15')
   await page.goBack()
+  await expandMeasurements(page)
   await reading.waitFor()
   assert.equal(lastCut, cuts[0])
   await page.goForward()
   await row.waitFor()
   assert.equal(await from.inputValue(), '2026-01-15')
   await page.goBack()
+  await expandMeasurements(page)
   await reading.waitFor()
   await all.click()
   await row.waitFor()
@@ -933,4 +1220,42 @@ test('malformed links do not submit a session query', async context => {
   await page.getByText('La información solicitada ya no está disponible.').waitFor()
   assert.equal(requested, false)
   assert.equal(await page.getByRole('button', { name: 'Reintentar' }).count(), 0)
+})
+
+test('machine and history navigation use compact vertical spacing', async context => {
+  const page = await openPage(context)
+  for (const path of ['', '/historico', '/historico/' + previous.value.session.workSessionId]) {
+    await page.goto(baseUrl + '/#/maquinas/000123' + path)
+    const heading = path === '' ? 'Chasis 000123' : path.endsWith('historico') ? 'Histórico de sesiones' : 'Mediciones de la sesión'
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor()
+    const gaps = await page.getByRole('navigation', { name: 'Ubicación' }).evaluate(nav => {
+      const bar = nav.getBoundingClientRect()
+      return [bar.top - document.querySelector('header')!.getBoundingClientRect().bottom,
+        nav.nextElementSibling!.getBoundingClientRect().top - bar.bottom]
+    })
+    assert.deepEqual(gaps, [16, 12])
+  }
+})
+
+test('machine list and session details group their headings above the next section', async context => {
+  const page = await openPage(context)
+  for (const path of ['/maquinas', '/maquinas/000123/historico/' + previous.value.session.workSessionId]) {
+    await page.goto(baseUrl + '/#' + path)
+    const list = path === '/maquinas'
+    const subtitle = list ? page.getByText('Selecciona una máquina para consultar su ficha.')
+      : page.getByRole('heading', { name: 'Chasis 000123' })
+    const next = list ? page.getByRole('link', { name: 'Ver máquina 000123' }) : page.getByRole('combobox', { name: 'Variable' })
+    await next.waitFor()
+    for (const width of [360, 768, 1366]) {
+      await page.setViewportSize({ width, height: 800 })
+      const title = (await page.getByRole('heading', { level: 1 }).boundingBox())!
+      const description = (await subtitle.boundingBox())!
+      assert.equal(description.y - title.y - title.height, 8)
+      const sectionGap = await page.locator('h1').evaluate(heading => {
+        const group = heading.parentElement!
+        return group.nextElementSibling!.getBoundingClientRect().top - group.getBoundingClientRect().bottom
+      })
+      assert.equal(sectionGap, 24)
+    }
+  }
 })

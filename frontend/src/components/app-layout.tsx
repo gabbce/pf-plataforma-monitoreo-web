@@ -22,7 +22,7 @@ export function AppLayout({
   }, [pathname])
 
   return (
-    <>
+    <div className="flex min-h-dvh flex-col">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-10 focus:bg-background focus:p-2"
@@ -66,30 +66,37 @@ export function AppLayout({
         id="main-content"
         ref={main}
         tabIndex={-1}
-        className="mx-auto max-w-[1440px] px-4 py-5 focus:outline-none md:px-6 md:py-8 lg:px-11 lg:py-11"
+        className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col px-4 py-4 focus:outline-none md:px-6 lg:px-11"
       >
         {children}
       </main>
-    </>
+    </div>
   )
 }
 
-export function MachineBreadcrumb({ chassis, history = false }: { chassis: string; history?: boolean }) {
+export function MachinePage({ chassis, history = false, children }: {
+  chassis: string
+  history?: boolean
+  children: ReactNode
+}) {
   return (
-    <nav aria-label="Ubicación" className="text-sm">
-      <ol className="flex flex-wrap items-center gap-2">
-        <li><Link className="text-primary hover:underline" to="/maquinas">Máquinas</Link></li>
-        <li aria-hidden="true">/</li>
-        {history ? (
-          <>
-            <li><Link className="text-primary hover:underline" to={`/maquinas/${encodeURIComponent(chassis)}`}>{chassis}</Link></li>
-            <li aria-hidden="true">/</li>
-            <li aria-current="page" className="text-muted-foreground">Histórico</li>
-          </>
-        ) : (
-          <li aria-current="page" className="text-muted-foreground">{chassis}</li>
-        )}
-      </ol>
-    </nav>
+    <div className="grid min-w-0 gap-3">
+      <nav aria-label="Ubicación" className="text-sm">
+        <ol className="flex flex-wrap items-center gap-2">
+          <li><Link className="text-primary hover:underline" to="/maquinas">Máquinas</Link></li>
+          <li aria-hidden="true">/</li>
+          {history ? (
+            <>
+              <li><Link className="text-primary hover:underline" to={`/maquinas/${encodeURIComponent(chassis)}`}>{chassis}</Link></li>
+              <li aria-hidden="true">/</li>
+              <li aria-current="page" className="text-muted-foreground">Histórico</li>
+            </>
+          ) : (
+            <li aria-current="page" className="text-muted-foreground">{chassis}</li>
+          )}
+        </ol>
+      </nav>
+      <div className="grid min-w-0 gap-6 md:gap-8">{children}</div>
+    </div>
   )
 }

@@ -1,6 +1,7 @@
 import { ReadingPanel } from '@/components/reading-panel'
-import { formatMeasurementTime, formatReadingValue, freshnessLabel, qualityLabel } from '@/readings'
+import { formatAge, formatMeasurementTime, formatReadingValue, freshnessLabel, qualityLabel } from '@/readings'
 import type { LatestReadings, MeasurementDefinition } from '@/web-data'
+import type { WorkSession } from '@/work-sessions'
 
 export function ReadingSummary({
   definition,
@@ -9,6 +10,7 @@ export function ReadingSummary({
   asOf,
   heading: Heading = 'h2',
   showAllStatuses = false,
+  status = 'IN_PROGRESS',
   onInspect,
 }: {
   definition: MeasurementDefinition
@@ -17,6 +19,7 @@ export function ReadingSummary({
   asOf: number
   heading?: 'h2' | 'h3'
   showAllStatuses?: boolean
+  status?: WorkSession['status']
   onInspect?: (open: boolean) => void
 }) {
   const { name, unit } = definition
@@ -37,6 +40,9 @@ export function ReadingSummary({
   const qualityText = showAllStatuses || measurement.quality !== 'VALID'
     ? qualityLabel(measurement.quality)
     : null
+  const live = status === 'IN_PROGRESS'
+  const age = status !== 'FINISHED' && Date.parse(measurement.occurredAt) <= asOf
+    ? formatAge(measurement.occurredAt, asOf) : null
   const freshnessText = showAllStatuses && freshness === 'CURRENT' ? 'Vigente' : freshnessLabel(freshness)
   return (
     <div className="grid gap-2">
@@ -46,12 +52,12 @@ export function ReadingSummary({
         <span className="text-xl font-semibold">{unit}</span>
       </div>
       <p className="text-sm text-muted-foreground">
-        Medición:{' '}
-        <time dateTime={measurement.occurredAt}>{formatMeasurementTime(measurement.occurredAt)}</time>
+        Medición{age ? ' hace ' + age + ' · ' : ': '}
+        <time dateTime={measurement.occurredAt}>{formatMeasurementTime(measurement.occurredAt, true)}</time>
       </p>
       {qualityText && <p className="text-sm font-medium">{qualityText}</p>}
-      {freshnessText && <p className="text-sm font-medium">{freshnessText}</p>}
-      <div><ReadingPanel chassis={chassis} name={name} reading={measurement} asOf={asOf} onInspect={onInspect} /></div>
+      {live && freshnessText && <p className="text-sm font-medium">{freshnessText}</p>}
+      <div><ReadingPanel chassis={chassis} name={name} reading={measurement} asOf={live ? asOf : undefined} onInspect={onInspect} /></div>
     </div>
   )
 }

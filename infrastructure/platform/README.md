@@ -467,6 +467,27 @@ La [proyección interna](../../docs/contratos/sesiones/README.md#reconciliación
 deriva el estado y la procedencia del cierre de los originales visibles.
 Conserva los datos v1 y los originales en revisión fuera de las sesiones.
 
+### Vigencia de las mediciones
+
+Registros calcula la vigencia de cada última lectura al consultar, tanto
+por máquina como por sesión. Compara la diferencia entre `asOf` y
+`occurredAt` con el umbral de la variable. Antes del límite devuelve
+`CURRENT` y desde el límite inclusive devuelve `STALE`. Sin regla o ante
+una ocurrencia futura devuelve `UNKNOWN`. La recepción tardía y el contacto
+de Station no modifican la edad ni la calidad del registro.
+
+| Variable de entorno de Registros | Medición | Predeterminado en Compose |
+| --- | --- | --- |
+| `PFC_RECORDS_FRESHNESS_RPM` | RPM del motor | `PT2M` |
+| `PFC_RECORDS_FRESHNESS_COOLANT` | Temperatura del refrigerante | `PT2M` |
+
+Los dos minutos son provisionales para la simulación que registra cada
+minuto. No están validados en máquina. Se puede configurar cada duración
+positiva en formato ISO 8601, por ejemplo `PT30S` para una prueba con
+registros cada seis segundos. Para desactivar una regla, asigna una cadena
+vacía. Fuera de Compose, una variable sin configurar deja la vigencia sin
+determinar. Aplica los cambios recreando el servicio `records`.
+
 ### Consulta autorizada por sesión
 
 Las cinco consultas GET parten de `/api/v1/machines/{chassis}/work-sessions`.
@@ -544,8 +565,7 @@ UTC y las lecturas operativas disponibles.
 
 Registros elige por ocurrencia y desempata por el mayor `recordId`
 lexicográfico. Conserva el contexto histórico y presenta un valor nulo si
-la calidad es distinta de válida. La frescura es `UNKNOWN` mientras falte
-una regla de vigencia aprobada.
+la calidad es distinta de válida.
 
 El corte se conserva mediante metadatos durables que ordenan las marcas
 de visibilidad y las consultas. Los originales con recepción anterior que

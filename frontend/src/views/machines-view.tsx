@@ -25,8 +25,10 @@ export function MachineList({
 }) {
   return (
     <div className="grid gap-6">
-      <h1 className="text-3xl font-bold tracking-tight md:text-4xl">Máquinas</h1>
-      <p className="text-muted-foreground">{description}</p>
+      <div className="grid gap-2">
+        <h1 className="text-3xl font-bold tracking-tight md:text-4xl">Máquinas</h1>
+        <p className="text-muted-foreground">{description}</p>
+      </div>
       {state.status === 'loading' && <LoadingStatus>Cargando máquinas…</LoadingStatus>}
       {state.status === 'error' && <QueryError error={state.error} onRetry={onRetry} onExpire={onExpire} />}
       {state.status === 'success' && state.data.length === 0 && (
