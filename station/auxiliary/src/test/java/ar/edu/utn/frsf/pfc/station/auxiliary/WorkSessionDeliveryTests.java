@@ -3,6 +3,7 @@ package ar.edu.utn.frsf.pfc.station.auxiliary;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -22,7 +23,10 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.mock.env.MockEnvironment;
 import tools.jackson.databind.JsonNode;
@@ -30,6 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 class WorkSessionDeliveryTests {
 
@@ -63,14 +68,20 @@ class WorkSessionDeliveryTests {
     }
 
     private void acknowledge(HttpExchange exchange) throws IOException {
+        acknowledge(exchange, null);
+    }
+
+    private void acknowledge(HttpExchange exchange, String previouslyStored) throws IOException {
         try (exchange) {
             var records = JSON.readTree(exchange.getRequestBody()).path("records");
             batches.add(records);
             var body = JSON.createObjectNode();
             var results = body.putArray("results");
             for (var record : records) {
-                results.addObject().put("recordId", record.path("recordId").stringValue())
-                        .put("status", "ACCEPTED").put("storageClass", "OPERATIONAL");
+                var id = record.path("recordId").stringValue();
+                results.addObject().put("recordId", id)
+                        .put("status", id.equals(previouslyStored) ? "ALREADY_STORED" : "ACCEPTED")
+                        .put("storageClass", "OPERATIONAL");
             }
             var response = JSON.writeValueAsBytes(body);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -291,7 +302,14 @@ class WorkSessionDeliveryTests {
 
     @Test
     void prioritizesEndWhileSenderIsBlockedAndCancelsOldRetriesEvenAfterNewPowerOn() throws Exception {
+        storage.decide(new StationStorage.Configuration("v1", "{}"), "init", BASE, null);
         storage.sessions().powerOn(BASE);
+        var run = storage.simulations().start(BASE, ScenarioSource.load(null), SimulationStore.Mode.CONTINUOUS,
+                null, BASE, "v1");
+        storage.append(run, 0, sample("queued"));
+        env.setProperty("station.records.max-records", "1");
+        var backlog = storage.pending(10);
+        assertThat(backlog).hasSize(2);
         server.createContext("/integration/v1/records", this::acknowledge);
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -307,10 +325,14 @@ class WorkSessionDeliveryTests {
             try {
                 assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
                 PowerShutdown.execute(storage, env, BASE.plusSeconds(2));
-                var end = batches.remove().get(0);
+                var priority = batches.remove();
+                assertThat(priority.size()).isOne();
+                var end = priority.get(0);
                 assertThat(end.path("definitionId").stringValue()).isEqualTo("station.session.ended");
-                assertThat(storage.deliveries(end.path("recordId").stringValue())).hasSize(1);
-                assertThat(storage.pending(5)).hasSize(1);
+                assertThat(storage.deliveries(end.path("recordId").stringValue()))
+                        .extracting(StationStorage.Delivery::status).containsExactly("ACCEPTED");
+                assertThat(storage.pending(5)).isEqualTo(backlog);
+                assertThat(storage.simulations().active()).isEmpty();
                 assertThatThrownBy(() -> PowerShutdown.execute(storage, env, BASE.plusSeconds(3)))
                         .isInstanceOf(IllegalStateException.class);
                 storage.sessions().powerOn(BASE.plusSeconds(4));
@@ -324,17 +346,45 @@ class WorkSessionDeliveryTests {
     }
 
     @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void preservesEndWithoutALinkAndSendsItAutomaticallyOnNextPowerOn(CapturedOutput output) throws Exception {
+        var cycle = storage.sessions().powerOn(BASE);
+        var online = env.getRequiredProperty("station.platform-url");
+        // Reserve a loopback port without a listener so the connection is refused.
+        try (var offline = new Socket()) {
+            offline.bind(new InetSocketAddress("127.0.0.1", 0));
+            env.setProperty("station.platform-url", "http://127.0.0.1:" + offline.getLocalPort());
+            PowerShutdown.execute(storage, env, BASE.plusSeconds(3));
+        }
+        assertThat(output.getAll()).contains("Session end pending: cannot connect to platform")
+                .doesNotContain("Session end pending: null");
+        var pending = storage.pending(10);
+        assertThat(pending).hasSize(2);
+        var end = pending.getLast().sample();
+        assertThat(end.definitionId()).isEqualTo("station.session.ended");
+        assertThat(storage.deliveries(end.recordId())).isEmpty();
+        env.setProperty("station.platform-url", online);
+        server.createContext("/integration/v1/records", this::acknowledge);
+        var recovered = recoverOnNextPowerOn(end.recordId(), "ACCEPTED");
+        assertThat(recovered.path("workSessionId").stringValue()).isEqualTo(cycle.id());
+        assertThat(recovered.path("occurredAt").stringValue()).isEqualTo(BASE.plusSeconds(3).toString());
+    }
+
+    @Test
     void timesOutOnceAndResendsTheIdenticalPendingEndOnNextPowerOn() throws Exception {
         storage.sessions().powerOn(BASE);
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
+        var stored = new AtomicReference<String>();
         server.createContext("/integration/v1/records", exchange -> {
             if (calls.incrementAndGet() > 1) {
-                acknowledge(exchange);
+                acknowledge(exchange, stored.get());
                 return;
             }
             try (exchange) {
-                batches.add(JSON.readTree(exchange.getRequestBody()).path("records"));
+                var records = JSON.readTree(exchange.getRequestBody()).path("records");
+                stored.set(records.get(0).path("recordId").stringValue());
+                batches.add(records);
                 release.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -351,13 +401,32 @@ class WorkSessionDeliveryTests {
         } finally {
             release.countDown();
         }
-        var original = batches.remove().get(0);
-        storage.sessions().powerOn(BASE.plusSeconds(4));
+        var priority = batches.remove();
+        assertThat(priority.size()).isOne();
+        var original = priority.get(0);
+        assertThat(original.path("definitionId").stringValue()).isEqualTo("station.session.ended");
+        assertThat(recoverOnNextPowerOn(stored.get(), "ALREADY_STORED")).isEqualTo(original);
+        assertThat(calls).hasValue(2);
+    }
+
+    private JsonNode recoverOnNextPowerOn(String endId, String expectedStatus) throws Exception {
+        var recovered = new StationStorage(storage.path().toString(), "000123", "producer");
+        recovered.sessions().powerOn(BASE.plusSeconds(4));
         activity(false);
-        try (var client = PlatformClient.from(env)) {
-            assertThat(RecordSender.from(storage, client, env).cycle().confirmed()).isEqualTo(3);
+        var synchronization = new RecordSynchronization(recovered, env);
+        try {
+            synchronization.run(null);
+            await().atMost(Duration.ofSeconds(5)).until(() -> recovered.pending(1).isEmpty());
+        } finally {
+            synchronization.shutdown();
         }
-        assertThat(batches.remove().get(1)).isEqualTo(original);
-        assertThat(storage.pending(10)).isEmpty();
+        assertThat(recovered.identity().lastSequence()).isEqualTo(3);
+        assertThat(recovered.deliveries(endId)).extracting(StationStorage.Delivery::status)
+                .containsExactly(expectedStatus);
+        assertThat(batches).hasSize(1);
+        var records = batches.remove();
+        assertThat(records.size()).isEqualTo(3);
+        assertThat(records.get(1).path("recordId").stringValue()).isEqualTo(endId);
+        return records.get(1);
     }
 }

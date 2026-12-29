@@ -9,11 +9,13 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from http.client import HTTPConnection
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -235,7 +237,7 @@ def web_measurements(get, originals, session=None, as_of=None):
     return history
 
 
-def check_web_sessions(get, data, first_cut, second_id, postgres, legacy_history):
+def check_web_sessions(get, data, first_cut, second_id):
     first_id = data[0]["original"]["workSessionId"]
     first = {"workSessionId": first_id, "status": "FINISHED", "startedAt": BASE,
              "endedAt": END, "durationSeconds": 3600}
@@ -261,6 +263,10 @@ def check_web_sessions(get, data, first_cut, second_id, postgres, legacy_history
     assert page["asOf"] == cut and page["total"] == 1
     assert page["items"][0]["recordId"] == data[-2]["original"]["recordId"]
     assert get("work-sessions", asOf=cut, **window)["items"] == [first]
+    return history
+
+
+def check_revocation(postgres, legacy_history, history):
     # Both series keep their own original cut and the same web session across revocation.
     assert legacy_history("engine.rpm", 1)["total"] == 60
     assert history("engine.rpm", 1)["total"] == 60
@@ -270,7 +276,7 @@ def check_web_sessions(get, data, first_cut, second_id, postgres, legacy_history
     assert denied["code"] == "ACCESS_DENIED" and history("engine.rpm", 2, status=403) == denied
 
 
-def compare_scenario(originals, local, version):
+def compare_scenario(originals, local, version, session=None):
     scenario = ROOT / "station/auxiliary/src/main/resources/engine-scenario.json"
     stages = json.loads(scenario.read_text())["stages"]
     assert len(originals) == len(local) == 120
@@ -292,16 +298,34 @@ def compare_scenario(originals, local, version):
         assert item["storageClass"] == "OPERATIONAL" and item["receivedAt"]
         expected_record = {
             "schemaVersion": 1, "recordId": local[index][0], "instanceId": CHASSIS, "producerId": PRODUCER,
-            "sequence": index + 1, "kind": "DATA", "definitionId": definition, "subsystemId": "engine",
+            "sequence": index + (2 if session else 1), "kind": "DATA", "definitionId": definition, "subsystemId": "engine",
             "occurredAt": occurrence, "timeValidity": "VALID", "appliedConfigVersion": version,
             "payload": {"value": original["payload"]["value"], "unit": unit, "quality": "VALID"}}
+        if session:
+            expected_record.update(schemaVersion=2, workSessionId=session, sessionSequence=1)
         assert original == expected_record, (index, original, expected_record)
         assert Decimal(original["payload"]["value"]) == Decimal(local[index][5]) == expected, index
-        assert local[index][1:5] == (index + 1, occurrence, version, definition)
+        assert local[index][1:5] == (expected_record["sequence"], occurrence, version, definition)
         assert local[index][6:] == (unit, "VALID")
 
 
-def main():
+@dataclass(repr=False)
+class Environment:
+    folder: Path
+    platform: list[str]
+    auxiliary: list[str]
+    management: list[str]
+    accounts: dict[str, str]
+    token: Path
+    other: Path
+    invalid: Path
+    station: Callable
+    query: Callable
+    postgres: Callable
+
+
+@contextmanager
+def environment():
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable assertions")
     pool = ipaddress.IPv4Network(os.environ.get("PFC_TEST_SUBNET", "10.251.111.0/24"))
@@ -343,15 +367,26 @@ def main():
             return run(*platform, "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "management",
                        "-v", "ON_ERROR_STOP=1", "-Atc", sql)
 
-        def simulate(*options):
-            output = station("simulate", "--simulation.base=" + BASE, *options)
-            return re.search(r"runId=(\S+)", output)[1], output
-
         station("provision-storage", DATABASE, CHASSIS, PRODUCER)
         run(*auxiliary, "up", "-d", "--wait", "--no-build")
         networks = run("docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}",
                        run(*auxiliary, "ps", "-q", "auxiliary"))
         assert list(json.loads(networks)) == [f"pfc-auxiliary-{suffix}_default"]
+        yield Environment(folder, platform, auxiliary, management, accounts, token, other, invalid,
+                          station, query, postgres)
+
+
+def main():
+    with environment() as env:
+        folder, platform, auxiliary = env.folder, env.platform, env.auxiliary
+        management, accounts, token = env.management, env.accounts, env.token
+        other, invalid = env.other, env.invalid
+        station, query, postgres = env.station, env.query, env.postgres
+
+        def simulate(*options):
+            output = station("simulate", "--simulation.base=" + BASE, *options)
+            return re.search(r"runId=(\S+)", output)[1], output
+
         print("Checking configuration and one simulated hour", flush=True)
         assert "pendingReports=0" in station("prepare-configuration", credential=token)
         version, = query("SELECT applied_version FROM configuration_result WHERE result='APPLIED' AND confirmed=1")[0]
@@ -470,7 +505,8 @@ def main():
         assert latest["workSessionId"] == session and latest["sessionSequence"] == 2
         assert latest["definitionId"] == "station.session.started"
         print("Checking work session snapshots, measurements and current access", flush=True)
-        check_web_sessions(get, data, first_cut, session, postgres, legacy_history)
+        history = check_web_sessions(get, data, first_cut, session)
+        check_revocation(postgres, legacy_history, history)
         station("simulate", "--simulation.base=" + NEXT_START, "--simulation.duration=PT1S")
         print("Checking rejected configuration and revoked credential", flush=True)
         postgres("""INSERT INTO management.parameter_assignment

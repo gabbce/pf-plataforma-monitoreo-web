@@ -1,5 +1,6 @@
 package ar.edu.utn.frsf.pfc.station.auxiliary;
 
+import java.net.ConnectException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -53,13 +54,15 @@ final class PowerShutdown {
             }
             LOG.warn("Shutdown deadline expired without delivery confirmation");
         } catch (ExecutionException failure) {
-            if (failure.getCause() instanceof Error error) {
+            var cause = failure.getCause();
+            if (cause instanceof Error error) {
                 throw error;
             }
             if (!saved.get()) {
-                throw new IllegalStateException("Cannot persist session end", failure.getCause());
+                throw new IllegalStateException("Cannot persist session end", cause);
             }
-            LOG.warn("Session end pending: {}", failure.getCause().getMessage());
+            var reason = cause instanceof ConnectException ? "cannot connect to platform" : cause.getMessage();
+            LOG.warn("Session end pending: {}", reason == null || reason.isBlank() ? cause.getClass().getName() : reason);
         } finally {
             task.cancel(true);
         }

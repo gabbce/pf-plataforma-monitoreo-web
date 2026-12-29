@@ -296,10 +296,15 @@ class ManagementWebAccessIT {
         problem(login(TECHNICIAN, TECHNICIAN_PASSWORD, first, null), 403, "INVALID_CSRF");
 
         var session = authenticated(TECHNICIAN, TECHNICIAN_PASSWORD);
-        NOW.set(START.plus(Duration.ofMinutes(245)).minusNanos(1));
+        var token = logoutCsrf(session);
+        var idleDeadline = NOW.get().plus(Duration.ofHours(4));
+        NOW.set(idleDeadline.minusNanos(1));
         assertThat(get("/machines", session).statusCode()).isEqualTo(200);
-        NOW.set(START.plus(Duration.ofMinutes(245)));
+        NOW.set(idleDeadline);
         problem(get("/machines", session), 401, "SESSION_REQUIRED");
+        NOW.set(idleDeadline.plusNanos(1));
+        problem(activity(session, token), 401, "SESSION_REQUIRED");
+        assertMachineDecision("000123", session, "SESSION_REQUIRED");
     }
 
     @Test
@@ -456,6 +461,9 @@ class ManagementWebAccessIT {
         problem(get("/auth/session", session), 401, "SESSION_REQUIRED");
         problem(restore(session), 401, "SESSION_REQUIRED");
         assertMachineDecision("000123", session, "SESSION_REQUIRED");
+        NOW.set(START.plus(Duration.ofHours(12)).plusNanos(1));
+        problem(activity(session, token), 401, "SESSION_REQUIRED");
+        problem(get("/machines", session), 401, "SESSION_REQUIRED");
     }
 
     @Test
@@ -518,6 +526,9 @@ class ManagementWebAccessIT {
         problem(get("/auth/session", lastSession), 401, "SESSION_REQUIRED");
         problem(restore(lastRemember), 401, "SESSION_REQUIRED");
         problem(get("/auth/csrf?purpose=logout", lastRemember), 401, "SESSION_REQUIRED");
+        NOW.set(until.plusNanos(1));
+        problem(restore(lastSession + "; " + lastRemember), 401, "SESSION_REQUIRED");
+        problem(get("/machines", lastSession), 401, "SESSION_REQUIRED");
     }
 
     @Test

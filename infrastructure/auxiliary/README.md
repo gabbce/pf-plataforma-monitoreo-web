@@ -91,6 +91,60 @@ temporales y elimina sus volúmenes e imágenes locales.
    reenvíos. El verificador distingue los resultados por identificador en
    SQLite y comprueba que siguen existiendo exactamente 120 originales.
 
+## Aceptación integrada de P1-06
+
+Usa los mismos requisitos de Compose, puerto y subred que P1-05. Prepara
+[Node y las dependencias del frontend](../../frontend/README.md#requisitos)
+e instala Chromium con `npm --prefix frontend exec -- playwright install chromium`.
+Con el puerto y la subred del ejemplo libres, ejecuta desde la raíz
+
+```sh
+PFC_TEST_PORT=18146 PFC_TEST_SUBNET=10.251.146.0/24 \
+  python3 infrastructure/auxiliary/test_work_sessions.py
+```
+
+Cada ejecución crea dos proyectos temporales. Al terminar, incluso ante un
+fallo de las comprobaciones, elimina sus contenedores, redes, volúmenes e
+imágenes locales del proyecto. No utiliza las credenciales ni las bases de
+la demo.
+
+El verificador contrasta la hora de referencia del 15 de enero de 2026,
+de 12 a 13 UTC, con los originales de SQLite y MongoDB. Cuenta por separado
+los eventos y las 60 mediciones por variable. Tras recrear Registros, abre un
+segundo ciclo sin mediciones y reenvía la hora anterior. Comprueba el corte
+original, los límites, los identificadores, los valores y la paginación por
+la API y con Chromium a través de NGINX.
+
+Para medir la respuesta utiliza un usuario de Servicio Técnico en una página
+ya cargada a 1366 × 820 px. Alterna las dos variables en cinco consultas sin
+concurrencia. Cronometra desde el clic en «Consultar» hasta que el gráfico
+tiene los 60 puntos, la tabla presenta la primera página de 20 filas y el
+navegador ha tenido oportunidad de pintarlos. Informa las muestras, mediana
+y máximo en milisegundos junto al objetivo provisional de 2000 ms. El tiempo
+excluye el ingreso y la carga inicial. El intervalo de actualización de la
+ficha es independiente de esta medición. La prueba local no caracteriza la
+capacidad bajo carga ni el rendimiento del despliegue remoto.
+
+Después de un corte simulado, inicia una corrida continua con la ficha
+abierta y otra selección histórica fija. Para acortar la prueba, registra
+ambas variables cada 4 s, sincroniza cada segundo, emite actividad cada 2 s
+y aplica umbrales de vigencia de 15 s para RPM y 20 s para temperatura.
+Son parámetros exclusivos de la simulación. Desconecta solo la red del
+emisor temporal y comprueba la pérdida de vigencia. Para ambas variables
+exige muestras cuya ocurrencia esté dentro del corte de enlace y cuya
+recepción sea posterior al último instante observado sin conexión. Repite
+el corte al apagar y comprueba la entrega del cierre en el siguiente
+encendido. Revoca el permiso de consulta y verifica la retirada de los datos
+de la ficha. Por último, contrasta la cola local confirmada con los originales
+almacenados en la plataforma.
+
+Complementan el recorrido las pruebas con reloj controlado de Gestión
+y Registros, las de Station con transporte interrumpido o confirmación
+perdida y las [pruebas de interfaz](../../docs/guia-frontend.md#verificar-los-recorridos)
+con respuestas controladas. Esos escenarios se ejecutan por separado para
+conservar la hora de referencia y reproducir los límites temporales sin
+esperas reales de horas o días.
+
 ## Provisión local
 
 Usar un volumen por Instancia. El ejemplo conserva los ceros del chasis.

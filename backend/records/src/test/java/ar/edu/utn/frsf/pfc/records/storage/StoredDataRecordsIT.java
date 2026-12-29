@@ -602,8 +602,9 @@ class StoredDataRecordsIT {
         var clock = new MutableClock(FIRST_RECEIPT);
         var reads = readings(clock);
         var sessions = sessions(reads, clock);
-        assertThat(sessions.store(event("end", 4, END, OCCURRENCE, B, 2), null).status()).isEqualTo(STORED);
-        assertThat(sessions.store(event("only-start", 1, START, OCCURRENCE.minusSeconds(60), A, 1), null).status())
+        var end = Instant.parse("2026-01-16T00:00:05Z");
+        assertThat(sessions.store(event("end", 4, END, end, B, 2), null).status()).isEqualTo(STORED);
+        assertThat(sessions.store(event("only-start", 1, START, end.minusSeconds(60), A, 1), null).status())
                 .isEqualTo(STORED);
         clock.set(LATER_RECEIPT);
         var cut = reads.issueCut();
@@ -614,19 +615,37 @@ class StoredDataRecordsIT {
         var empty = sessions.at("000123", A, cut).orElseThrow();
         assertThat(empty.startedAt()).isEqualTo(empty.endedAt());
         assertThat(empty.durationSeconds()).isNull();
-        assertThat(sessions.store(event("end", 4, END, OCCURRENCE.plusSeconds(1), B, 2), null).status())
+        assertThat(sessions.store(event("end", 4, END, end.plusSeconds(1), B, 2), null).status())
                 .isEqualTo(CONFLICT);
-        for (var invalid : List.of(event("other-end", 5, END, OCCURRENCE, B, 2),
-                event("changed", 5, START, OCCURRENCE, B, 3), event("taken", 5, START, OCCURRENCE, A, 2),
-                event("reused-sequence", 1, START, OCCURRENCE, B, 2),
-                event("out-of-bounds", 2, START, OCCURRENCE.plusNanos(1), B, 2))) {
+        for (var invalid : List.of(event("other-end", 5, END, end, B, 2),
+                event("changed", 5, START, end, B, 3), event("taken", 5, START, end, A, 2),
+                event("reused-sequence", 1, START, end, B, 2),
+                event("out-of-bounds", 2, START, end.plusNanos(1), B, 2))) {
             assertThat(sessions.store(invalid, null).status()).isEqualTo(SESSION_CONFLICT);
         }
-        assertThat(sessions.store(data("at-end", 3, OCCURRENCE, B, 2), context("rpm-a")).status()).isEqualTo(STORED);
-        assertThat(sessions.store(event("start", 2, START, OCCURRENCE.minusSeconds(10), B, 2), null).status())
+        assertThat(sessions.store(data("at-end", 3, end, B, 2), context("rpm-a")).status()).isEqualTo(STORED);
+        assertThat(sessions.store(event("start", 2, START, end.minusSeconds(10), B, 2), null).status())
                 .isEqualTo(STORED);
         clock.set(LATER_RECEIPT.plusSeconds(10));
-        assertThat(sessions.at("000123", B, reads.issueCut()).orElseThrow().durationSeconds()).isEqualTo(10L);
+        var queries = new WorkSessionReads(sessions, reads);
+        var completed = queries.latest("000123", null);
+        assertThat(completed.session().workSessionId()).isEqualTo(B);
+        assertThat(completed.session().status()).isEqualTo(State.FINISHED);
+        assertThat(completed.session().durationSeconds()).isEqualTo(10L);
+        var midnight = end.truncatedTo(ChronoUnit.DAYS);
+        for (var day : List.of(midnight.minus(1, ChronoUnit.DAYS), midnight)) {
+            assertThat(queries.list("000123", day, day.plus(1, ChronoUnit.DAYS), BigInteger.ONE, 20, completed.asOf())
+                    .items()).containsOnlyOnce(completed.session());
+        }
+        assertThat(sessions.at("000123", B, cut)).contains(partial);
+        var page = queries.history("000123", B, "engine.rpm", null, null, BigInteger.ONE, 20, completed.asOf());
+        assertThat(page.total()).isOne();
+        assertThat(page.items()).singleElement().satisfies(sample -> {
+            assertThat(sample.recordId()).isEqualTo("at-end");
+            assertThat(sample.occurredAt()).isEqualTo(completed.session().endedAt());
+        });
+        assertThat(queries.measurements("000123", B, completed.asOf()).items())
+                .extracting(MeasurementReads.LatestMeasurement::measurement).containsExactlyElementsOf(page.items());
         assertThat(sessions.activity(pulse(B, 2, 1, clock.instant()), clock.instant())).isFalse();
     }
 
@@ -924,17 +943,30 @@ class StoredDataRecordsIT {
                 time, TimeValidity.VALID, "config-b", new DataRecord.Payload(null, "°C", DataRecord.Quality.MISSING)),
                 A, 1);
         assertThat(store.store(missing, temperature).status()).isEqualTo(STORED);
-        clock.set(time.plusSeconds(59));
+        var rpmDeadline = time.plusSeconds(60);
+        var coolantDeadline = time.plusSeconds(120);
+        clock.set(rpmDeadline.minus(1, ChronoUnit.MICROS));
         var first = queries.measurements("000123", A, null);
         assertThat(first.items()).extracting(MeasurementReads.LatestMeasurement::freshness)
                 .containsExactly(Freshness.CURRENT, Freshness.CURRENT);
 
-        clock.set(time.plusSeconds(60));
+        clock.set(rpmDeadline);
         var latest = reads.latest("000123");
         assertThat(latest.items()).extracting(MeasurementReads.LatestMeasurement::freshness)
                 .containsExactly(Freshness.STALE, Freshness.CURRENT);
         assertThat(latest.items().getLast().measurement().quality()).isEqualTo(DataRecord.Quality.MISSING);
         assertThat(queries.measurements("000123", A, latest.asOf())).isEqualTo(latest);
+        for (var cut : List.of(rpmDeadline.plus(1, ChronoUnit.MICROS), coolantDeadline.minus(1, ChronoUnit.MICROS))) {
+            clock.set(cut);
+            assertThat(queries.measurements("000123", A, null).items()).isEqualTo(latest.items());
+        }
+        for (var cut : List.of(coolantDeadline, coolantDeadline.plus(1, ChronoUnit.MICROS))) {
+            clock.set(cut);
+            var expired = queries.measurements("000123", A, null);
+            assertThat(expired.items()).extracting(MeasurementReads.LatestMeasurement::freshness)
+                    .containsExactly(Freshness.STALE, Freshness.STALE);
+            assertThat(expired.items().getLast().measurement()).isEqualTo(latest.items().getLast().measurement());
+        }
         assertThat(queries.measurements("000123", A, first.asOf())).isEqualTo(first);
     }
 
@@ -951,9 +983,9 @@ class StoredDataRecordsIT {
         var first = BigInteger.ONE;
         assertThat(store.store(event("started", 1, START, OCCURRENCE, A, 1), null).status()).isEqualTo(STORED);
         assertThat(store.activity(pulse(A, 1, 1, clock.instant()), clock.instant())).isTrue();
-        assertThat(store.store(data("rpm-b", 3, time, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
-        assertThat(store.store(data("rpm-a", 2, time, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
-        var sample = Original.data(new DataRecord(2, "000123", "coolant", "station-a", 4, coolant, "engine",
+        assertThat(store.store(data("rpm-b", 4, time, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
+        assertThat(store.store(data("rpm-a", 3, time, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
+        var sample = Original.data(new DataRecord(2, "000123", "coolant", "station-a", 5, coolant, "engine",
                 time, TimeValidity.VALID, "config-b", new DataRecord.Payload(BigDecimal.TEN, "°C",
                 DataRecord.Quality.VALID)), A, 1);
         assertThat(store.store(sample, temperature).status()).isEqualTo(STORED);
@@ -978,7 +1010,10 @@ class StoredDataRecordsIT {
         assertThat(implicit.session().endedAt()).isEqualTo(time);
         assertThat(implicit.session().status()).isEqualTo(State.FINISHED);
         var late = time.plusNanos(1);
-        assertThat(store.store(data("earlier", 5, OCCURRENCE, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
+        var earlier = Original.data(new DataRecord(2, "000123", "earlier", "station-a", 2, rpm, "engine",
+                OCCURRENCE, TimeValidity.VALID, "config-old", new DataRecord.Payload(BigDecimal.ONE, "rpm",
+                DataRecord.Quality.VALID)), A, 1);
+        assertThat(store.store(earlier, context("sensor-old")).status()).isEqualTo(STORED);
         var missing = Original.data(new DataRecord(2, "000123", "missing", "station-a", 6, coolant, "engine",
                 late, TimeValidity.VALID, "config-b", new DataRecord.Payload(null, "°C",
                 DataRecord.Quality.MISSING)), A, 1);
@@ -998,9 +1033,16 @@ class StoredDataRecordsIT {
         var corrected = now.detail("000123", A, null);
         assertThat(corrected.session().durationSeconds()).isEqualTo(40);
         assertThat(now.latest("000123", corrected.asOf()).session().workSessionId()).isEqualTo(B);
-        assertThat(now.history("000123", A, rpm, OCCURRENCE, late, first, 20, corrected.asOf()).items())
-                .extracting(Measurement::recordId).containsExactly("earlier", "rpm-a", "rpm-b");
-        var last = now.measurements("000123", A, corrected.asOf()).items().getLast().measurement();
+        var history = now.history("000123", A, rpm, OCCURRENCE, late, first, 20, corrected.asOf()).items();
+        assertThat(history).extracting(Measurement::recordId).containsExactly("earlier", "rpm-a", "rpm-b");
+        assertThat(history.getFirst().receivedAt()).isAfter(history.getLast().receivedAt());
+        assertThat(history.getFirst().context())
+                .isEqualTo(new MeasurementReads.HistoricalContext("sensor-old", "config-old"));
+        assertThat(history.getLast().context())
+                .isEqualTo(new MeasurementReads.HistoricalContext("sensor-a", "config-a"));
+        var current = now.measurements("000123", A, corrected.asOf()).items();
+        assertThat(current.getFirst().measurement()).isEqualTo(summary.items().getFirst().measurement());
+        var last = current.getLast().measurement();
         assertThat(last.quality()).isEqualTo(DataRecord.Quality.MISSING);
         assertThat(last.value()).isNull();
         assertThat(last.context().sourceId()).isEqualTo("sensor-b");

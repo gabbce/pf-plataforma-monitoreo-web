@@ -211,6 +211,8 @@ Las pruebas de interfaz automatizadas utilizan Chromium. Instálalo una vez
 con `npm --prefix frontend exec -- playwright install chromium` y ejecuta
 `make test-web`. Las pruebas controlan las respuestas del servidor para
 verificar los estados de autorización, el reintento y la navegación.
+Para usar la API real, comprobar la sincronización de Station y medir la
+respuesta del histórico, sigue la [aceptación integrada de P1-06](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-06).
 
 Abre Chrome a 360, 768 y 1366 px. Contrasta navegación, jerarquía visual,
 legibilidad y marca con la [guía inicial de Figma](https://www.figma.com/design/u4Pk0hh7Cdh0AoKbfLbXpH?node-id=13-3779)
