@@ -50,6 +50,9 @@ public class WebMachineAccessController {
             }
             var allowed = catalog.canReadMachine(session.orElseThrow().userId(), lookup.chassis());
             return ResponseEntity.ok(new Result(allowed ? Decision.ALLOWED : Decision.ACCESS_DENIED));
+        } catch (WebProblem.Failure failure) {
+            return ResponseEntity.ok(new Result(failure.problem() == WebProblem.ACCESS_DENIED
+                    ? Decision.ACCESS_DENIED : Decision.SESSION_REQUIRED));
         } catch (RuntimeException failure) {
             LOG.warn("Internal machine access check failed");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();

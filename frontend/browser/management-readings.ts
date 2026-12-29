@@ -72,6 +72,11 @@ async function openPage(context: TestContext, hasTouch = false) {
       return route.fulfill({ json: { asOf: current.value.asOf, page: 1, size: 100, total: items.length, items } })
     }
     switch (`${method} ${url.pathname}${url.search}`) {
+      case 'GET /api/v1/auth/session':
+        return route.fulfill({ json: {
+          identity: 'browser-workspace', accountIdentity: 'operator', serverTime: current.value.asOf, rememberUntil: null,
+          expiresAt: '2026-01-15T16:11:00Z', absoluteExpiresAt: '2026-01-16T00:11:00Z',
+        } })
       case 'GET /api/v1/machines':
         await route.fulfill({
           json: { items: [machine, otherMachine].map(({ chassis, lastAuthenticatedContactAt }) => (
@@ -107,6 +112,235 @@ async function assertDetailHidden(page: Page) {
   assert.equal(await page.getByText('Último contacto con la máquina:', { exact: false }).count(), 0)
   assert.equal(await page.getByText('RPM del motor', { exact: true }).count(), 0)
 }
+
+for (const outcome of ['restored', 'revoked', 'not remembered'] as const) {
+  test(`foreground expiration with a historical query: ${outcome}`, { timeout: 35_000 }, async context => {
+    const page = await openPage(context)
+    await page.clock.install({ time: new Date(current.value.asOf) })
+    const deadline = '2026-01-15T12:12:00Z'
+    const session = {
+      identity: 'browser-workspace', accountIdentity: 'operator', serverTime: current.value.asOf,
+      rememberUntil: outcome === 'not remembered' ? null : '2026-02-01T12:11:00Z',
+      expiresAt: deadline, absoluteExpiresAt: deadline,
+    }
+    const pending = Promise.withResolvers<void>()
+    let expired = false
+    let restored = false
+    const requests: URL[] = []
+    let checks = 0
+    let attempts = 0
+    await page.route('**/api/v1/auth/**', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname.endsWith('/session')) {
+        if (expired && !restored) {
+          checks++
+          return route.fulfill({ status: 401 })
+        }
+        return route.fulfill({ json: session })
+      }
+      if (request.method() === 'GET' && url.pathname.endsWith('/csrf') && !url.search) {
+        return route.fulfill({ json: { token: 'restore-test-token' } })
+      }
+      if (request.method() === 'POST' && url.pathname.endsWith('/session/restore')) {
+        attempts++
+        await pending.promise
+        if (outcome !== 'restored') return route.fulfill({ status: outcome === 'revoked' ? 403 : 401 })
+        restored = true
+        session.serverTime = deadline
+        session.expiresAt = '2026-01-15T16:12:00Z'
+        session.absoluteExpiresAt = '2026-01-16T00:12:00Z'
+        return route.fulfill({ json: session })
+      }
+      return route.fallback()
+    })
+    // The latest cut advances while the original historical query stays fixed.
+    await page.route(url => url.pathname === sessionsPath + '/latest', route =>
+      route.fulfill({ json: { ...current.value, asOf: restored ? deadline : current.value.asOf } }))
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname.startsWith(machinePath)) requests.push(url)
+    })
+    await page.goto(baseUrl + '/#/maquinas/000123/historico')
+    await page.getByRole('link', { name: /Finalizada.*Ver sesión/ }).click()
+    await page.getByRole('combobox', { name: 'Variable' }).click()
+    await page.getByRole('option', { name: 'Temperatura del refrigerante' }).click()
+    await page.getByRole('combobox', { name: 'Período' }).click()
+    await page.getByRole('option', { name: 'Intervalo personalizado' }).click()
+    await page.getByLabel('Desde', { exact: true }).fill('2026-01-15T09:01')
+    await page.getByLabel(/Hasta/).fill('2026-01-15T09:02')
+    await page.getByRole('button', { name: 'Consultar', exact: true }).click()
+    const result = page.getByText('Sin mediciones en este intervalo.', { exact: true })
+    await result.waitFor()
+    const original = requests.findLast(url => url.pathname === previousSeries)!
+    assert.equal(original.searchParams.get('definitionId'), 'engine.coolant_temperature')
+    assert.equal(original.searchParams.get('from'), '2026-01-15T12:01:00.000Z')
+    assert.equal(original.searchParams.get('asOf'), current.value.asOf)
+    requests.length = 0
+    expired = true
+    const restore = outcome === 'not remembered' ? undefined : page.waitForRequest('**/auth/session/restore')
+    await page.clock.fastForward(61_000)
+    if (restore) {
+      const request = await restore
+      assert.equal(await request.headerValue('X-CSRF-TOKEN'), 'restore-test-token')
+    }
+    await page.getByRole('heading', { name: 'Mediciones de la sesión' }).waitFor({ state: 'detached' })
+    assert.equal(await result.count(), 0)
+    assert.equal(requests.length, 0)
+    pending.resolve()
+    if (outcome === 'restored') {
+      await result.waitFor()
+      assert.ok(requests.some(url => url.pathname === machinePath))
+      assert.ok(requests.some(url => url.pathname === previousPath))
+      const queries = requests.filter(url => url.pathname === previousSeries)
+      assert.ok(queries.length > 0 && queries.every(url => url.href === original.href))
+      assert.equal(await page.getByLabel('Desde', { exact: true }).inputValue(), '2026-01-15T09:01')
+    } else {
+      if (outcome === 'revoked') await page.getByText('Acceso denegado', { exact: true }).waitFor()
+      else await page.getByRole('heading', { name: 'Ingresar' }).waitFor()
+      await page.clock.fastForward(60_000)
+      assert.equal(await page.getByRole('button', { name: 'Reintentar' }).count(), 0)
+      assert.equal(requests.length, 0)
+      assert.equal(await result.count(), 0)
+    }
+    assert.ok(checks > 0)
+    assert.equal(attempts, outcome === 'not remembered' ? 0 : 1)
+    if (outcome === 'not remembered') {
+      await page.route('**/auth/session', route => {
+        if (route.request().method() === 'POST') return route.fulfill({ status: 204 })
+        return route.fulfill({ json: {
+          ...session, identity: 'new-login', serverTime: deadline,
+          expiresAt: '2026-01-15T16:12:00Z', absoluteExpiresAt: '2026-01-16T00:12:00Z',
+        } })
+      })
+      await page.getByLabel('Usuario').fill('operator')
+      await page.getByLabel('Contraseña').fill('test')
+      await page.getByRole('button', { name: 'Ingresar' }).click()
+      await result.waitFor()
+      assert.ok(requests.some(url => url.pathname === machinePath))
+      assert.equal(requests.findLast(url => url.pathname === previousSeries)?.href, original.href)
+    }
+  })
+}
+
+test('sign-out in another tab removes the active machine and its reading panel', { timeout: 15_000 }, async context => {
+  const page = await openPage(context)
+  const other = await page.context().newPage()
+  await openDetail(page)
+  await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
+  await page.getByRole('dialog').waitFor()
+  await other.goto(baseUrl + '/#/maquinas')
+  await other.getByRole('button', { name: 'Cerrar sesión' }).click()
+  await other.getByText('La sesión se cerró.', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Ingresar' }).waitFor()
+  await assertDetailHidden(page)
+  assert.equal(await page.getByRole('dialog').count(), 0)
+})
+
+test('remember me is opt-in and a manual deadline gives five minutes of notice', async context => {
+  const page = await openPage(context)
+  await page.clock.install({ time: new Date(current.value.asOf) })
+  let login: unknown
+  let restores = 0
+  let expired = false
+  await page.route('**/api/v1/auth/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/csrf')) return route.fulfill({ json: { token: 'context' } })
+    if (path.endsWith('/restore')) {
+      restores++
+      return route.fulfill({ status: 401 })
+    }
+    if (request.method() === 'POST' && path.endsWith('/session')) {
+      login = request.postDataJSON()
+      return route.fulfill({ status: 204 })
+    }
+    if (!login || expired) return route.fulfill({ status: 401 })
+    return route.fulfill({ json: {
+      identity: 'login', accountIdentity: 'account', serverTime: current.value.asOf,
+      expiresAt: '2026-01-15T12:17:00Z', absoluteExpiresAt: '2026-01-15T13:00:00Z',
+      rememberUntil: '2026-01-15T12:17:00Z',
+    } })
+  })
+  await page.goto(baseUrl)
+  const checkbox = page.getByRole('checkbox', { name: /Recordarme/ })
+  assert.equal(await checkbox.isChecked(), false)
+  await page.getByLabel('Usuario').fill('operator')
+  await page.getByLabel('Contraseña').fill('test')
+  await checkbox.check()
+  await page.getByRole('button', { name: 'Ingresar' }).click()
+  await page.getByRole('link', { name: 'Ver máquina 000123' }).waitFor()
+  assert.deepEqual(login, { identifier: 'operator', password: 'test', rememberMe: true })
+  const warning = page.getByText(/Tu sesión vence/)
+  assert.equal(await warning.count(), 0)
+  await page.clock.fastForward(61_000)
+  await warning.waitFor()
+  expired = true
+  await page.clock.fastForward(300_000)
+  await page.getByText('La sesión venció. Vuelve a ingresar.').waitFor()
+  assert.equal(restores, 1)
+  assert.equal(await checkbox.isChecked(), false)
+})
+
+test('passive observation renews access, interactions coalesce and background tabs stop', async context => {
+  const page = await openPage(context)
+  await page.clock.install({ time: new Date(current.value.asOf) })
+  let renewals = 0
+  await page.route('**/auth/session/activity', async route => {
+    assert.equal(route.request().method(), 'POST')
+    assert.equal(await route.request().headerValue('X-CSRF-TOKEN'), 'logout-test-token')
+    renewals++
+    return route.fulfill({ json: {
+      identity: 'browser-workspace', accountIdentity: 'operator', serverTime: current.value.asOf,
+      expiresAt: '2026-01-15T16:11:00Z', absoluteExpiresAt: '2026-01-16T00:11:00Z', rememberUntil: null,
+    } })
+  })
+  await page.goto(baseUrl + '/#/maquinas')
+  await page.getByRole('link', { name: 'Ver máquina 000123' }).waitFor()
+  const passive = page.waitForResponse('**/auth/session/activity')
+  await page.clock.fastForward(301_000)
+  await (await passive).finished()
+  await page.keyboard.press('Tab')
+  await page.clock.fastForward(61_000)
+  const active = page.waitForResponse('**/auth/session/activity')
+  await page.keyboard.press('Tab')
+  await (await active).finished()
+  await page.keyboard.press('Tab')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false })
+    window.dispatchEvent(new Event('blur'))
+  })
+  await page.clock.fastForward(301_000)
+  await page.keyboard.press('Tab')
+  await setHidden(page, true)
+  await page.clock.fastForward(301_000)
+  assert.equal(renewals, 2)
+})
+
+test('losing focus during the CSRF exchange prevents a background restore', async context => {
+  const page = await openPage(context)
+  const pending = Promise.withResolvers<void>()
+  let restores = 0
+  await page.route('**/auth/session', route => route.fulfill({ status: 401 }))
+  await page.route('**/auth/csrf', async route => {
+    await pending.promise
+    await route.fulfill({ json: { token: 'context' } })
+  })
+  await page.route('**/auth/session/restore', route => {
+    restores++
+    return route.fulfill({ status: 401 })
+  })
+  const csrf = page.waitForRequest('**/auth/csrf')
+  await page.goto(baseUrl)
+  await csrf
+  await setHidden(page, true)
+  pending.resolve()
+  await page.getByText('Sesión en pausa').waitFor()
+  assert.equal(restores, 0)
+  await setHidden(page, false)
+  await page.getByRole('heading', { name: 'Ingresar' }).waitFor()
+  assert.equal(restores, 1)
+})
 
 async function holdLatest(page: Page) {
   const pending = Promise.withResolvers<{ status: number } | { json: object }>()
@@ -1220,6 +1454,29 @@ test('malformed links do not submit a session query', async context => {
   await page.getByText('La información solicitada ya no está disponible.').waitFor()
   assert.equal(requested, false)
   assert.equal(await page.getByRole('button', { name: 'Reintentar' }).count(), 0)
+})
+
+test('login centers below the header and stays scrollable on short screens', async context => {
+  const page = await openPage(context)
+  await page.route('**/auth/session', route => route.fulfill({ status: 401 }))
+  await page.route('**/auth/csrf', route => route.fulfill({ json: { token: 'context' } }))
+  await page.route('**/auth/session/restore', route => route.fulfill({ status: 401 }))
+  await page.goto(baseUrl)
+  await page.getByRole('heading', { name: 'Ingresar' }).waitFor()
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  for (const [width, height] of [[1258, 624], [1366, 900], [768, 800], [360, 740], [740, 360]]) {
+    await page.setViewportSize({ width, height })
+    const form = (await page.locator('main section').boundingBox())!
+    const header = (await page.getByRole('banner').boundingBox())!
+    assert.ok(Math.abs(width - form.width - 2 * form.x) < 2)
+    assert.ok(form.y >= header.height)
+    if (form.height + header.height + 32 <= height) {
+      assert.ok(Math.abs(form.y - header.height - (height - form.y - form.height)) < 2)
+    } else {
+      await page.getByRole('button', { name: 'Ingresar' }).scrollIntoViewIfNeeded()
+      assert.ok(await page.evaluate(() => window.scrollY > 0))
+    }
+  }
 })
 
 test('machine and history navigation use compact vertical spacing', async context => {

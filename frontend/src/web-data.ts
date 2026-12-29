@@ -43,7 +43,7 @@ export type HistoryResult = {
 }
 
 export interface CatalogDataSource {
-  signIn: (identifier: string, password: string, signal: AbortSignal) => Promise<void>
+  signIn: (identifier: string, password: string, signal: AbortSignal, rememberMe?: boolean) => Promise<void>
   machines: (signal: AbortSignal) => Promise<MachineSummary[]>
   machine: (chassis: string, signal: AbortSignal) => Promise<Machine>
 }

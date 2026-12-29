@@ -22,7 +22,7 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-function verifyAccess(examples) {
+function verifyAccess(examples, { paths, components }) {
   const chassis = examples['machines-authorized'].value.items[0].chassis;
   assert.match(chassis, /^0[0-9]+$/, 'La máquina del escenario conserva los ceros iniciales');
   assert.equal(examples['machine-detail'].value.chassis, chassis);
@@ -43,6 +43,44 @@ function verifyAccess(examples) {
     .map(attribute => attribute.trim());
   assert.equal(clearedCookie, 'PFC_SESSION=');
   assert.deepEqual(new Set(clearedAttributes), new Set([...cookieAttributes, 'Max-Age=0']));
+  assert.ok(!cookieAttributes.some(attribute => /^(Expires|Max-Age)=/i.test(attribute)));
+
+  const session = paths['/auth/session'];
+  const activity = paths['/auth/session/activity'].post;
+  const restore = paths['/auth/session/restore'].post;
+  assert.deepEqual(activity.parameters, session.delete.parameters);
+  assert.deepEqual(restore.parameters, session.post.parameters);
+  for (const operation of [session.get, activity, restore]) {
+    assert.equal(operation.requestBody, undefined);
+    for (const status of [200, 401, 403]) assert.ok(operation.responses[status]);
+  }
+  assert.ok(session.post.responses[204]);
+  assert.equal(components.schemas.LoginRequest.properties.rememberMe.default, false);
+  assert.deepEqual(examples['login-remember-request'].value, { ...examples['login-request'].value, rememberMe: true });
+
+  const basic = examples['session-state'].value;
+  const remembered = examples['session-remembered'].value;
+  const restored = examples['session-restored'].value;
+  const hour = 3600 * 1000;
+  for (const state of [basic, remembered, restored]) {
+    assert.equal(Date.parse(state.expiresAt) - Date.parse(state.serverTime), 4 * hour);
+    assert.equal(Date.parse(state.absoluteExpiresAt) - Date.parse(state.serverTime), 12 * hour);
+  }
+  assert.equal(basic.rememberUntil, null);
+  assert.notEqual(basic.identity, remembered.identity);
+  assert.equal(restored.identity, remembered.identity);
+  assert.equal(restored.accountIdentity, remembered.accountIdentity);
+  assert.equal(restored.rememberUntil, remembered.rememberUntil);
+  assert.ok(Date.parse(restored.serverTime) > Date.parse(remembered.absoluteExpiresAt));
+  const lifetime = Date.parse(remembered.rememberUntil) - Date.parse(remembered.serverTime);
+  assert.equal(lifetime, 30 * 24 * hour);
+  for (const [name, seconds] of [['remember-cookie', lifetime / 1000], ['remember-cleared-cookie', 0]]) {
+    const [value, ...attributes] = examples[name].value.split('; ');
+    assert.match(value, seconds ? /^PFC_REMEMBER=.+$/ : /^PFC_REMEMBER=$/);
+    assert.deepEqual(new Set(attributes), new Set([
+      'Path=/api/v1/auth', 'Secure', 'HttpOnly', 'SameSite=Lax', 'Max-Age=' + seconds,
+    ]));
+  }
 }
 
 function verifyMeasurements(examples, parameters) {
@@ -219,7 +257,7 @@ try {
       .map(name => [name.slice(0, -5), readJson(join(examplesDirectory, name))]),
   );
   assert.deepEqual(bundle.components.examples, examples, 'El contrato incluye cada ejemplo JSON versionado');
-  verifyAccess(examples);
+  verifyAccess(examples, bundle);
   verifyMeasurements(examples, bundle.components.parameters);
   verifyLateRecord(examples);
   verifyWorkSessions(examples, bundle.paths);

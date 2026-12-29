@@ -1,0 +1,8 @@
+{
+  "summary": "Ingreso ficticio con acceso recordado",
+  "value": {
+    "identifier": "tecnico-ejemplo",
+    "password": "ejemplo-sin-validez",
+    "rememberMe": true
+  }
+}

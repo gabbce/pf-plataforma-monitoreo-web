@@ -39,7 +39,8 @@ class WebSecurityConfiguration {
     private static final Logger LOG = LoggerFactory.getLogger(WebSecurityConfiguration.class);
 
     @Bean
-    SecurityFilterChain webApi(HttpSecurity http, WebSessions sessions, JsonMapper json) throws Exception {
+    SecurityFilterChain webApi(HttpSecurity http, WebSessions sessions, WebCsrfTokens tokens, JsonMapper json)
+            throws Exception {
         var matcher = PathPatternRequestMatcher.withDefaults();
         var csrfPath = WebCookies.API + "/auth/csrf";
         var sessionPath = WebCookies.API + "/auth/session";
@@ -47,28 +48,31 @@ class WebSecurityConfiguration {
         var machinePath = machinesPath + "/{chassis}";
         var csrfResource = matcher.matcher(HttpMethod.GET, csrfPath);
         var login = matcher.matcher(HttpMethod.POST, sessionPath);
+        var status = matcher.matcher(HttpMethod.GET, sessionPath);
+        var restore = matcher.matcher(HttpMethod.POST, sessionPath + "/restore");
+        var activity = matcher.matcher(HttpMethod.POST, sessionPath + "/activity");
         var logout = matcher.matcher(HttpMethod.DELETE, sessionPath);
         var logoutToken = new AndRequestMatcher(csrfResource, WebAccessController::isLogoutPurpose);
         var logoutRequests = new OrRequestMatcher(logoutToken, logout);
-        var machines = new OrRequestMatcher(matcher.matcher(HttpMethod.GET, machinesPath),
+        var protectedRequests = new OrRequestMatcher(status, activity, matcher.matcher(HttpMethod.GET, machinesPath),
                 matcher.matcher(HttpMethod.GET, machinePath));
 
         return http
-                .securityMatcher(new OrRequestMatcher(matcher.matcher(csrfPath), matcher.matcher(sessionPath),
+                .securityMatcher(new OrRequestMatcher(matcher.matcher(csrfPath), matcher.matcher(sessionPath + "/**"),
                         matcher.matcher(machinesPath), matcher.matcher(machinePath)))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .csrf(csrf -> csrf.requireCsrfProtectionMatcher(new OrRequestMatcher(login, logout))
-                        .csrfTokenRepository(sessions)
+                .csrf(csrf -> csrf.requireCsrfProtectionMatcher(new OrRequestMatcher(login, logout, activity, restore))
+                        .csrfTokenRepository(tokens)
                         .csrfTokenRequestHandler(new HeaderOnlyCsrfHandler()))
-                .addFilterBefore(new WebApiFilter(sessions, machines, logoutRequests, json), CsrfFilter.class)
+                .addFilterBefore(new WebApiFilter(sessions, protectedRequests, logoutRequests, json), CsrfFilter.class)
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, error) ->
                                 WebProblem.SESSION_REQUIRED.write(response, json))
                         .accessDeniedHandler((request, response, error) ->
                                 (error instanceof CsrfException ? WebProblem.INVALID_CSRF : WebProblem.ACCESS_DENIED)
                                         .write(response, json)))
-                .authorizeHttpRequests(auth -> auth.requestMatchers(machines, logoutRequests).authenticated()
-                        .requestMatchers(csrfResource, login).permitAll()
+                .authorizeHttpRequests(auth -> auth.requestMatchers(protectedRequests, logoutRequests).authenticated()
+                        .requestMatchers(csrfResource, login, restore).permitAll()
                         .anyRequest().denyAll())
                 .build();
     }
@@ -84,14 +88,14 @@ class WebSecurityConfiguration {
     private static final class WebApiFilter extends OncePerRequestFilter {
 
         private final WebSessions sessions;
-        private final RequestMatcher machines;
+        private final RequestMatcher protectedRequests;
         private final RequestMatcher logoutRequests;
         private final JsonMapper json;
 
-        private WebApiFilter(WebSessions sessions, RequestMatcher machines, RequestMatcher logoutRequests,
+        private WebApiFilter(WebSessions sessions, RequestMatcher protectedRequests, RequestMatcher logoutRequests,
                 JsonMapper json) {
             this.sessions = sessions;
-            this.machines = machines;
+            this.protectedRequests = protectedRequests;
             this.logoutRequests = logoutRequests;
             this.json = json;
         }
@@ -102,23 +106,17 @@ class WebSecurityConfiguration {
             response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
             try {
                 var logoutRequest = logoutRequests.matches(request);
-                if (logoutRequest || machines.matches(request)) {
-                    var session = sessions.authenticatedSession(request);
-                    if (logoutRequest && session.isEmpty()) {
-                        WebProblem.SESSION_REQUIRED.write(response, json);
-                        return;
-                    }
-                    session.ifPresent(active -> {
-                        if (logoutRequest) {
-                            request.setAttribute(WebSessions.LOGOUT_SESSION, active);
-                        }
-                        var context = SecurityContextHolder.createEmptyContext();
-                        context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(active.userId(),
-                                null, List.of()));
-                        SecurityContextHolder.setContext(context);
-                    });
+                if (logoutRequest || protectedRequests.matches(request)) {
+                    var session = logoutRequest ? sessions.forLogout(request) : sessions.authenticatedSession(request);
+                    request.setAttribute(WebSessions.CURRENT_SESSION, session);
+                    var context = SecurityContextHolder.createEmptyContext();
+                    context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(session.userId(),
+                            null, List.of()));
+                    SecurityContextHolder.setContext(context);
                 }
                 chain.doFilter(request, response);
+            } catch (WebProblem.Failure error) {
+                error.problem().write(response, json);
             } catch (ServletException | RuntimeException error) {
                 if (response.isCommitted()) {
                     throw error;

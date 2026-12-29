@@ -28,7 +28,7 @@ export async function request(
   return response
 }
 
-async function csrfToken(path: string, signal: AbortSignal) {
+export async function csrfToken(path: string, signal: AbortSignal) {
   const response = await request(path, signal)
   const data: { token?: unknown } | null = await response.json()
   if (typeof data?.token !== 'string' || data.token.length === 0) throw new WebError(500)
@@ -36,12 +36,12 @@ async function csrfToken(path: string, signal: AbortSignal) {
 }
 
 export const managementData: CatalogDataSource & Pick<WebDataSource, 'latest'> = {
-  async signIn(identifier, password, signal) {
+  async signIn(identifier, password, signal, rememberMe) {
     const token = await csrfToken('/auth/csrf', signal)
     await request('/auth/session', signal, 204, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify({ identifier, password, rememberMe }),
     })
   },
 

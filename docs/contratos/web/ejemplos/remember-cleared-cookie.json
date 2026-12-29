@@ -1,0 +1,4 @@
+{
+  "summary": "Borrado del acceso recordado",
+  "value": "PFC_REMEMBER=; Path=/api/v1/auth; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+}

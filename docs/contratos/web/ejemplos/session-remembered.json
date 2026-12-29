@@ -1,0 +1,11 @@
+{
+  "summary": "Ingreso con acceso recordado por 30 días",
+  "value": {
+    "serverTime": "2026-01-15T12:00:00Z",
+    "expiresAt": "2026-01-15T16:00:00Z",
+    "absoluteExpiresAt": "2026-01-16T00:00:00Z",
+    "rememberUntil": "2026-02-14T12:00:00Z",
+    "accountIdentity": "00000000-0000-4000-8000-000000000020",
+    "identity": "00000000-0000-4000-8000-000000000011"
+  }
+}

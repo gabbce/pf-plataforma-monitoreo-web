@@ -1,0 +1,4 @@
+{
+  "summary": "Cookie persistente ficticia al ingresar",
+  "value": "PFC_REMEMBER=pfc-example-remember; Path=/api/v1/auth; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax"
+}

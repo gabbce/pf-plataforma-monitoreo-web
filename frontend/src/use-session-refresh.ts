@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 
+import { AccessCheck } from '@/use-web-access'
 import { managementData } from '@/management-data'
 import { readSessionView, refreshDelay, type SessionSelection, type SessionView } from '@/session-refresh'
 import { WebError, type Machine } from '@/web-data'
@@ -13,6 +14,7 @@ export function useSessionRefresh(
   api: SessionSource, machine: Machine, selection: SessionSelection,
   history: boolean, live: boolean, onDenied: (error: WebError) => void,
 ) {
+  const ready = useContext(AccessCheck)
   const [result, setResult] = useState<Result>()
   const [attempt, setAttempt] = useState(0)
   const lastCut = useRef<string>(undefined)
@@ -29,6 +31,7 @@ export function useSessionRefresh(
       release()
       return
     }
+    let disposed = false
     let timer: number | undefined
     let active: AbortController | undefined
 
@@ -74,16 +77,19 @@ export function useSessionRefresh(
 
     function visibilityChanged() {
       stop()
-      if (!document.hidden) void refresh()
+      if (!document.hidden) void ready().then(allowed => {
+        if (!disposed && allowed) void refresh()
+      })
     }
 
     document.addEventListener('visibilitychange', visibilityChanged)
     void refresh()
     return () => {
+      disposed = true
       document.removeEventListener('visibilitychange', visibilityChanged)
       stop()
     }
-  }, [api, machine, selection, live, history, attempt, onDenied])
+  }, [api, machine, selection, live, history, attempt, onDenied, ready])
 
   return {
     view: result?.view,

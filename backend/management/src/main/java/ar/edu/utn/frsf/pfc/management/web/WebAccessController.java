@@ -45,22 +45,41 @@ class WebAccessController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void login(@RequestBody JsonNode body, HttpServletRequest request, HttpServletResponse response) {
         var contentType = MediaType.parseMediaType(request.getContentType());
-        if (!MediaType.APPLICATION_JSON.includes(contentType) || !body.isObject() || body.size() != 2) {
+        var remember = body.has("rememberMe");
+        if (!MediaType.APPLICATION_JSON.includes(contentType) || !body.isObject()
+                || body.size() != (remember ? 3 : 2) || (remember && !body.get("rememberMe").isBoolean())) {
             throw WebProblem.INVALID_REQUEST.failure();
         }
         var identifier = requiredString(body.path("identifier"));
         var password = requiredString(body.path("password"));
-        var token = sessions.login(identifier, password, request);
-        WebCookies.set(response, WebCookies.SESSION, token);
-        WebCookies.clear(response, WebCookies.CONTEXT);
+        sessions.login(identifier, password, remember && body.get("rememberMe").booleanValue(), request)
+                .writeCookies(response);
+    }
+
+    @GetMapping("/session")
+    WebSessions.Status status(@RequestAttribute(WebSessions.CURRENT_SESSION) WebSessions.Session session) {
+        return session.status();
+    }
+
+    @PostMapping("/session/activity")
+    WebSessions.Status activity(@RequestAttribute(WebSessions.CURRENT_SESSION) WebSessions.Session session) {
+        return sessions.activity(session);
+    }
+
+    @PostMapping("/session/restore")
+    WebSessions.Status restore(HttpServletRequest request, HttpServletResponse response) {
+        var result = sessions.restore(request);
+        result.writeCookies(response);
+        return result.status();
     }
 
     @DeleteMapping("/session")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void logout(@RequestAttribute(WebSessions.LOGOUT_SESSION) WebSessions.ActiveSession session,
+    void logout(@RequestAttribute(WebSessions.CURRENT_SESSION) WebSessions.Session session,
             HttpServletResponse response) {
         sessions.logout(session);
         WebCookies.clear(response, WebCookies.SESSION);
+        WebCookies.clear(response, WebCookies.REMEMBER);
     }
 
     private static String requiredString(JsonNode node) {

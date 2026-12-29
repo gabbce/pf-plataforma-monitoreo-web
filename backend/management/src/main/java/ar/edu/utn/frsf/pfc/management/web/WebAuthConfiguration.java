@@ -2,6 +2,7 @@ package ar.edu.utn.frsf.pfc.management.web;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.stream.Stream;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -25,9 +26,9 @@ class WebAuthConfiguration {
     }
 
     @ConfigurationProperties("pfc.web")
-    record Settings(Duration sessionTtl, Duration csrfTtl) {
+    record Settings(Duration sessionTtl, Duration absoluteTtl, Duration rememberTtl, Duration csrfTtl) {
         Settings {
-            if (sessionTtl.isZero() || sessionTtl.isNegative() || csrfTtl.isZero() || csrfTtl.isNegative()) {
+            if (Stream.of(sessionTtl, absoluteTtl, rememberTtl, csrfTtl).anyMatch(ttl -> !ttl.isPositive())) {
                 throw new IllegalArgumentException("Web session and CSRF lifetimes must be positive");
             }
         }

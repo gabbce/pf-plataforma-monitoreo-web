@@ -38,8 +38,9 @@ npm run verify --prefix tools/web-contract
 El lockfile de la herramienta fija Redocly CLI 2.82.0. La verificación valida
 la estructura, las referencias y los esquemas de los ejemplos, y reúne el
 contrato en un archivo temporal para comprobar que todos los ejemplos
-versionados están referenciados. Comprueba además que el token CSRF coincide
-en ambos ejemplos, que el chasis conserva sus ceros, que la corrida de dos
+versionados están referenciados. Comprueba los contextos CSRF, las cookies,
+los plazos y la continuidad de la identidad al restaurar la sesión web.
+Verifica que el chasis conserva sus ceros, que la corrida de dos
 variables reúne veinte originales en diez instantes y que las respuestas de
 histórico y lecturas recientes son coherentes. La corrida principal, los
 resultados vacíos, la lectura inválida y los ejemplos con confirmación tardía
@@ -59,7 +60,7 @@ docker compose -f infrastructure/auxiliary/compose.yaml config --quiet
 Para iniciar los proyectos y probar la entrada HTTP y las sondas de salud,
 sigue las guías del [entorno central](../infrastructure/platform/README.md) y
 del [auxiliar](../infrastructure/auxiliary/README.md). Ejecuta las peticiones
-web locales contra `http://127.0.0.1:8095`. Las sondas Actuator se consultan
+web locales contra `http://localhost:8095`. Las sondas Actuator se consultan
 desde la red del proyecto correspondiente. La demo y las Stations externas
 usan HTTPS. Aplica el perfil de autenticación local definido en P1-03 y usa
 un almacén de cookies de prueba por sesión.
@@ -78,7 +79,12 @@ proyectos Compose disponibles.
    una sesión válida que carezca de acceso al chasis (`403`, también para
    chasis fuera de alcance cuya existencia no pueda revelarse). Comprueba
    el rechazo del ingreso con CSRF inválido y el `200` de las colecciones
-   vacías autorizadas.
+   vacías autorizadas. Repite el [flujo de sesión](../infrastructure/platform/README.md#sesión-web)
+   con y sin Recordarme. Verifica que consultar datos o vigencia conserva
+   `expiresAt`, que la actividad respeta `absoluteExpiresAt` y que restaurar
+   rota las cookies sin cambiar `identity` ni `rememberUntil`. Cierra con
+   la sesión vencida y el acceso recordado aún vigente. Comprueba que las
+   credenciales revocadas no permiten recuperar el acceso.
 2. **Persistencia e idempotencia.** Envía los veinte registros de la corrida
    principal desde el auxiliar y cuenta los originales en Registros. Reenvía
    el mismo contenido con los mismos identificadores, por ejemplo tras perder

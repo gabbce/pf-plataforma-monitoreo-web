@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -175,29 +176,36 @@ class ApiGatewayRoutingTests {
     }
 
     @Test
-    void forwardsLoginAndLogoutRequestsAndSessionCookies() throws Exception {
+    void forwardsSessionRequestsAndCookies() throws Exception {
         String path = "/api/v1/auth/session";
-        String loginBody = "{\"identifier\":\"reader\",\"password\":\"example\"}";
+        String loginBody = "{\"identifier\":\"reader\",\"password\":\"example\",\"rememberMe\":true}";
         String preAuthCookie = "PFC_LOGIN=context";
         String loginToken = "test-login-token";
         String logoutToken = "test-logout-token";
         String session = "PFC_SESSION=session";
+        String remember = "PFC_REMEMBER=remember";
+        String rememberCookie = remember + "; Path=/api/v1/auth; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax";
+        String clearedRemember = "PFC_REMEMBER=; Path=/api/v1/auth; Max-Age=0; Secure; HttpOnly; SameSite=Lax";
         String sessionCookie = "PFC_SESSION=session; Path=/api/v1; Secure; HttpOnly; SameSite=Lax";
         String clearedCookie = "PFC_SESSION=; Path=/api/v1; Max-Age=0; Secure; HttpOnly; SameSite=Lax";
         var forwardedLogin = new CompletableFuture<ForwardedAccessRequest>();
+        var forwardedRead = new CompletableFuture<ForwardedAccessRequest>();
         var forwardedLogout = new CompletableFuture<ForwardedAccessRequest>();
         management.createContext(path, exchange -> {
             try (exchange) {
-                var headers = exchange.getRequestHeaders();
-                var forwarded = new ForwardedAccessRequest(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
-                        headers.getFirst("Cookie"), headers.getFirst("X-CSRF-TOKEN"), headers.getFirst("Content-Type"),
-                        new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                var forwarded = accessRequest(exchange);
                 if ("DELETE".equals(forwarded.method())) {
                     forwardedLogout.complete(forwarded);
                     exchange.getResponseHeaders().add("Set-Cookie", clearedCookie);
+                    exchange.getResponseHeaders().add("Set-Cookie", clearedRemember);
+                } else if ("GET".equals(forwarded.method())) {
+                    forwardedRead.complete(forwarded);
+                    exchange.sendResponseHeaders(200, -1);
+                    return;
                 } else {
                     forwardedLogin.complete(forwarded);
                     exchange.getResponseHeaders().add("Set-Cookie", sessionCookie);
+                    exchange.getResponseHeaders().add("Set-Cookie", rememberCookie);
                 }
                 exchange.getResponseHeaders().add("Cache-Control", "no-store");
                 exchange.sendResponseHeaders(204, -1);
@@ -214,17 +222,54 @@ class ApiGatewayRoutingTests {
         assertThat(forwardedLogin.get(5, TimeUnit.SECONDS)).isEqualTo(new ForwardedAccessRequest(
                 "POST", path, preAuthCookie, loginToken, "application/json", loginBody));
         assertThat(login.statusCode()).isEqualTo(204);
-        assertThat(login.headers().allValues("Set-Cookie")).containsExactly(sessionCookie);
+        assertThat(login.headers().allValues("Set-Cookie")).containsExactlyInAnyOrder(sessionCookie, rememberCookie);
         assertThat(login.headers().allValues("Cache-Control")).containsExactly("no-store");
 
-        var logout = send(request(path).header("Cookie", session).header("X-CSRF-TOKEN", logoutToken).DELETE().build());
+        var read = send(request(path).header("Cookie", session).GET().build());
+        assertThat(read.statusCode()).isEqualTo(200);
+        assertThat(forwardedRead.get(5, TimeUnit.SECONDS)).isEqualTo(new ForwardedAccessRequest(
+                "GET", path, session, null, null, ""));
+
+        var logout = send(request(path).header("Cookie", remember).header("X-CSRF-TOKEN", logoutToken).DELETE().build());
 
         assertThat(forwardedLogout.get(5, TimeUnit.SECONDS)).isEqualTo(new ForwardedAccessRequest(
-                "DELETE", path, session, logoutToken, null, ""));
+                "DELETE", path, remember, logoutToken, null, ""));
         assertThat(logout.statusCode()).isEqualTo(204);
         assertThat(logout.body()).isEmpty();
-        assertThat(logout.headers().allValues("Set-Cookie")).containsExactly(clearedCookie);
+        assertThat(logout.headers().allValues("Set-Cookie")).containsExactlyInAnyOrder(clearedCookie, clearedRemember);
         assertThat(logout.headers().allValues("Cache-Control")).containsExactly("no-store");
+    }
+
+    @Test
+    void forwardsActivityAndRestorationToManagement() throws Exception {
+        assertSessionUpdate("/api/v1/auth/session/activity", "PFC_SESSION=session", "session-token");
+        assertSessionUpdate("/api/v1/auth/session/restore", "PFC_LOGIN=context; PFC_REMEMBER=remember", "login-token");
+    }
+
+    private void assertSessionUpdate(String path, String cookies, String token) throws Exception {
+        var forwarded = new CompletableFuture<ForwardedAccessRequest>();
+        var payload = "{\"identity\":\"context\"}";
+        management.createContext(path, exchange -> {
+            try (exchange) {
+                forwarded.complete(accessRequest(exchange));
+                var response = payload.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        try {
+            var response = send(request(path).header("Cookie", cookies).header("X-CSRF-TOKEN", token)
+                    .POST(HttpRequest.BodyPublishers.noBody()).build());
+            assertThat(forwarded.get(5, TimeUnit.SECONDS)).isEqualTo(new ForwardedAccessRequest(
+                    "POST", path, cookies, token, null, ""));
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+            assertThat(response.body()).isEqualTo(payload);
+        } finally {
+            management.removeContext(path);
+        }
     }
 
     @Test
@@ -273,7 +318,15 @@ class ApiGatewayRoutingTests {
     @Test
     void rejectsOtherWebMethodsAndPaths() throws Exception {
         assertNotRouted("POST", "/api/v1/auth/csrf");
-        assertNotRouted("GET", "/api/v1/auth/session");
+        assertNotRouted("GET", "/api/v1/auth/session/");
+        assertNotRouted("POST", "/api/v1/auth/session/");
+        assertNotRouted("GET", "/api/v1/auth/session/extra");
+        for (String path : new String[] {"/api/v1/auth/session/activity", "/api/v1/auth/session/restore"}) {
+            assertNotRouted("GET", path);
+            assertNotRouted("DELETE", path);
+            assertNotRouted("POST", path + "/");
+            assertNotRouted("POST", path + "/extra");
+        }
         assertNotRouted("POST", "/api/v1/machines");
         assertNotRouted("HEAD", "/api/v1/machines/000123");
         assertNotRouted("GET", "/api/v1/auth/csrf/");
@@ -333,6 +386,13 @@ class ApiGatewayRoutingTests {
 
     private static String address(HttpServer server) {
         return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    private static ForwardedAccessRequest accessRequest(HttpExchange exchange) throws IOException {
+        var headers = exchange.getRequestHeaders();
+        return new ForwardedAccessRequest(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
+                headers.getFirst("Cookie"), headers.getFirst("X-CSRF-TOKEN"), headers.getFirst("Content-Type"),
+                new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
     }
 
     private record ForwardedAccessRequest(String method, String path, String cookie, String csrfToken, String contentType,

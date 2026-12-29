@@ -1,7 +1,7 @@
 openapi: 3.1.2
 info:
   title: API web de la plataforma de monitoreo
-  version: 1.1.0
+  version: 1.2.0
   description: |-
     Contrato de acceso y consulta web del Prototipo 1 para una máquina ficticia y dos variables DATA.
 
@@ -33,16 +33,17 @@ paths:
       tags:
         - Access
       operationId: getCsrfToken
-      summary: Obtener el token CSRF de ingreso o de cierre de sesión
+      summary: Obtener el token CSRF del contexto de acceso
       description: |-
         Al omitir purpose, Gestión entrega un token vinculado al contexto previo al ingreso y puede establecer la cookie PFC_LOGIN. Esta variante está disponible antes de autenticar.
 
-        Con purpose=logout, Gestión requiere una cookie PFC_SESSION activa y entrega un token vinculado a esa sesión. El token se conserva durante la sesión.
+        Con purpose=logout, Gestión entrega el token de la sesión activa para registrar actividad o cerrar sesión. Si solo sigue vigente PFC_REMEMBER, permite obtener el token para cerrar sesión.
 
-        El navegador envía el token en X-CSRF-TOKEN al iniciar o cerrar la sesión, según el contexto en el que lo obtuvo. La respuesta no se almacena en caché.
+        El navegador envía el token en X-CSRF-TOKEN. El ingreso y la restauración usan el contexto previo sin purpose. La respuesta no se almacena en caché.
       security:
         - {}
         - webSession: []
+        - rememberedAccess: []
       parameters:
         - $ref: '#/components/parameters/CsrfPurpose'
       responses:
@@ -66,9 +67,26 @@ paths:
           $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
         '500':
           $ref: '#/components/responses/ServerError'
   /auth/session:
+    get:
+      tags:
+        - Access
+      operationId: getWebSession
+      summary: Consultar la vigencia de la sesión web
+      description: Devuelve el estado sin renovar la inactividad ni restaurar el acceso automáticamente.
+      responses:
+        '200':
+          $ref: '#/components/responses/SessionState'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '500':
+          $ref: '#/components/responses/ServerError'
     post:
       tags:
         - Access
@@ -76,7 +94,9 @@ paths:
       summary: Iniciar la sesión web
       description: Gestión valida primero el token CSRF contra el contexto previo y luego verifica el identificador
         y la contraseña. Si el ingreso es válido, emite una sesión web opaca con un nuevo identificador. El
-        navegador utiliza la cookie en las consultas siguientes. El error de credenciales es genérico.
+        navegador utiliza la cookie en las consultas siguientes. Con rememberMe verdadero, Gestión emite
+        además una credencial persistente con vencimiento fijo desde el ingreso. En otro caso, borra
+        la cookie persistente. El error de credenciales es genérico.
       security: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -89,6 +109,8 @@ paths:
             examples:
               login:
                 $ref: ./ejemplos/login-request.json
+              remember:
+                $ref: ./ejemplos/login-remember-request.json
       responses:
         '204':
           description: Sesión iniciada. El cliente puede cargar el listado autorizado.
@@ -110,14 +132,16 @@ paths:
         - Access
       operationId: deleteWebSession
       summary: Cerrar la sesión web
-      description: Gestión verifica la sesión activa y su token CSRF de cierre. Revoca únicamente la sesión
-        identificada por PFC_SESSION y expira su cookie. Las solicitudes posteriores con la sesión revocada
-        reciben 401.
+      description: Revoca la sesión y el acceso recordado asociados. Admite la credencial recordada
+        vigente aunque la sesión haya vencido o falte su cookie.
+      security:
+        - webSession: []
+        - rememberedAccess: []
       parameters:
         - $ref: '#/components/parameters/LogoutCsrfHeader'
       responses:
         '204':
-          description: Sesión revocada y cookie expirada.
+          description: Acceso revocado y ambas cookies expiradas.
           headers:
             Set-Cookie:
               $ref: '#/components/headers/ExpiredWebSessionCookie'
@@ -126,7 +150,63 @@ paths:
         '401':
           $ref: '#/components/responses/SessionRequired'
         '403':
-          $ref: '#/components/responses/InvalidCsrf'
+          $ref: '#/components/responses/SessionUpdateDenied'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /auth/session/activity:
+    post:
+      tags:
+        - Access
+      operationId: recordWebSessionActivity
+      summary: Registrar actividad de la sesión web
+      description: Actualiza el plazo de inactividad sin superar el límite absoluto. Las consultas
+        de datos y el sondeo de estado no cuentan como actividad.
+      parameters:
+        - $ref: '#/components/parameters/LogoutCsrfHeader'
+      responses:
+        '200':
+          $ref: '#/components/responses/SessionState'
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/SessionUpdateDenied'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /auth/session/restore:
+    post:
+      tags:
+        - Access
+      operationId: restoreWebSession
+      summary: Restaurar la sesión mediante la credencial recordada
+      description: Si falta la sesión o venció, emite otra y rota PFC_REMEMBER sin mover el vencimiento
+        original. Si la sesión sigue activa, devuelve su estado sin rotación ni renovación.
+        Una revocación o denegación impide la restauración.
+      security:
+        - rememberedAccess: []
+        - webSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Estado vigente. Solo al restaurar se emiten ambas cookies en encabezados separados.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              description: Nueva PFC_SESSION y PFC_REMEMBER con Max-Age limitado al tiempo restante.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSessionState'
+              examples:
+                restored:
+                  $ref: ./ejemplos/session-restored.json
+        '401':
+          $ref: '#/components/responses/SessionRequired'
+        '403':
+          $ref: '#/components/responses/SessionUpdateDenied'
         '500':
           $ref: '#/components/responses/ServerError'
   /machines:
@@ -474,6 +554,11 @@ paths:
           $ref: '#/components/responses/ServerError'
 components:
   securitySchemes:
+    rememberedAccess:
+      type: apiKey
+      in: cookie
+      name: PFC_REMEMBER
+      description: Credencial opaca persistente restringida a /api/v1/auth.
     webSession:
       type: apiKey
       in: cookie
@@ -493,22 +578,27 @@ components:
         type: string
     WebSessionCookie:
       required: true
-      description: Cookie PFC_SESSION del identificador opaco emitido después de validar el ingreso. En HTTPS
-        usa Path=/api/v1, Secure, HttpOnly y SameSite=Lax.
+      description: Cada cookie se emite en un Set-Cookie separado con Secure, HttpOnly y SameSite=Lax.
+        PFC_SESSION usa Path=/api/v1 sin persistencia. PFC_REMEMBER usa Path=/api/v1/auth y Max-Age
+        según la vigencia restante o cero si el usuario omitió recordar el acceso.
       schema:
         type: string
       examples:
         https:
           $ref: ./ejemplos/session-cookie.json
+        remember:
+          $ref: ./ejemplos/remember-cookie.json
     ExpiredWebSessionCookie:
       required: true
-      description: Expira la cookie PFC_SESSION con valor vacío y Max-Age=0. Usa los mismos atributos de la
-        cookie de ingreso, Path=/api/v1, Secure, HttpOnly y SameSite=Lax.
+      description: Expira PFC_SESSION y PFC_REMEMBER en encabezados separados con valor vacío,
+        Max-Age=0 y los mismos atributos y rutas de emisión.
       schema:
         type: string
       examples:
         https:
           $ref: ./ejemplos/session-cleared-cookie.json
+        remember:
+          $ref: ./ejemplos/remember-cleared-cookie.json
     SessionChallenge:
       required: true
       description: Indica a la interfaz que debe iniciar sesión web. El esquema Session pertenece a esta API.
@@ -520,7 +610,7 @@ components:
       name: purpose
       in: query
       required: false
-      description: Usa logout para obtener el token CSRF de la sesión activa. Omite el parámetro para obtener
+      description: Usa logout para obtener el token de actividad o cierre. Omite el parámetro para obtener
         el token del contexto previo al ingreso. Un valor inválido o un parámetro repetido devuelve 400.
       schema:
         type: string
@@ -541,7 +631,7 @@ components:
       name: X-CSRF-TOKEN
       in: header
       required: true
-      description: Token de la sesión activa obtenido por GET /auth/csrf?purpose=logout.
+      description: Token de GET /auth/csrf?purpose=logout. Para cerrar basta una credencial recordada vigente.
       schema:
         type: string
         minLength: 1
@@ -631,6 +721,34 @@ components:
       schema:
         $ref: '#/components/schemas/UtcInstant'
   responses:
+    SessionState:
+      description: Estado de la sesión web vigente.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WebSessionState'
+          examples:
+            basic:
+              $ref: ./ejemplos/session-state.json
+            remembered:
+              $ref: ./ejemplos/session-remembered.json
+    SessionUpdateDenied:
+      description: Token CSRF inválido, acceso revocado o denegado.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            invalidCsrf:
+              $ref: ./ejemplos/error-invalid-csrf.json
+            accessDenied:
+              $ref: ./ejemplos/error-access-denied.json
     WorkSessionNotFound:
       description: No hay una sesión visible con ese ID en el chasis autorizado al corte.
       headers:
@@ -682,7 +800,8 @@ components:
             invalidCsrf:
               $ref: ./ejemplos/error-invalid-csrf.json
     SessionRequired:
-      description: Sesión ausente, inválida, vencida o revocada. La interfaz solicita un nuevo ingreso.
+      description: Falta una credencial válida o venció. Una sesión ausente o vencida admite un intento
+        de restauración antes de requerir un nuevo ingreso.
       headers:
         Cache-Control:
           $ref: '#/components/headers/NoStore'
@@ -696,7 +815,7 @@ components:
             sessionRequired:
               $ref: ./ejemplos/error-session-required.json
     AccessDenied:
-      description: La sesión es válida y el acceso está denegado. Un chasis fuera del conjunto autorizado recibe
+      description: Acceso revocado o denegado. Un chasis fuera del conjunto autorizado recibe
         la misma respuesta que un chasis inexistente para ese usuario.
       headers:
         Cache-Control:
@@ -825,7 +944,7 @@ components:
       description: Definición de dato del catálogo del P1.
     CsrfToken:
       type: object
-      description: Token ligado al estado previo al ingreso.
+      description: Token ligado al contexto de acceso solicitado.
       additionalProperties: false
       required:
         - token
@@ -833,7 +952,7 @@ components:
         token:
           type: string
           minLength: 1
-          description: Token CSRF que se envía al ingresar.
+          description: Token CSRF que se envía en X-CSRF-TOKEN.
     LoginRequest:
       type: object
       description: Credenciales web del usuario.
@@ -852,6 +971,36 @@ components:
           description: Contraseña del usuario.
           format: password
           writeOnly: true
+        rememberMe:
+          type: boolean
+          default: false
+          description: Solicita recordar el acceso durante 30 días desde el ingreso.
+    WebSessionState:
+      type: object
+      additionalProperties: false
+      required: [serverTime, expiresAt, absoluteExpiresAt, rememberUntil, identity, accountIdentity]
+      properties:
+        serverTime:
+          $ref: '#/components/schemas/UtcInstant'
+        expiresAt:
+          $ref: '#/components/schemas/UtcInstant'
+          description: Menor entre el vencimiento por inactividad (4 horas), el absoluto y rememberUntil cuando corresponda.
+        absoluteExpiresAt:
+          $ref: '#/components/schemas/UtcInstant'
+          description: Límite de 12 horas desde la emisión de esta sesión.
+        rememberUntil:
+          description: Vencimiento fijo del acceso recordado o null sin él.
+          oneOf:
+            - $ref: '#/components/schemas/UtcInstant'
+            - type: 'null'
+        accountIdentity:
+          type: string
+          format: uuid
+          description: Identificador opaco de cuenta para recuperar controles tras un nuevo ingreso. No autoriza solicitudes.
+        identity:
+          type: string
+          format: uuid
+          description: Identificador opaco no secreto del ingreso. Permanece estable al restaurar.
     Problem:
       type: object
       description: Error HTTP sin datos protegidos ni detalles internos.

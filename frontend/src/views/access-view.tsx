@@ -11,11 +11,13 @@ export function AccessView({
   onSuccess,
   expired = false,
   signedOut = false,
+  allowRemember = false,
 }: {
   signIn: CatalogDataSource['signIn']
   onSuccess: () => void
   expired?: boolean
   signedOut?: boolean
+  allowRemember?: boolean
 }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
@@ -36,7 +38,7 @@ export function AccessView({
     setError(undefined)
 
     try {
-      await signIn(String(data.get('identifier')), String(data.get('password')), attempt.signal)
+      await signIn(String(data.get('identifier')), String(data.get('password')), attempt.signal, data.has('rememberMe'))
       if (!attempt.signal.aborted) onSuccess()
     } catch (failure) {
       if (!attempt.signal.aborted) {
@@ -52,7 +54,7 @@ export function AccessView({
   }
 
   return (
-    <section className="mx-auto grid max-w-95 gap-6 pt-12 md:pt-20 lg:pt-26">
+    <section className="m-auto grid w-full max-w-95 gap-6">
       <div className="grid gap-2">
         <h1 className="text-3xl font-bold tracking-tight">Ingresar</h1>
         <p className="text-sm text-muted-foreground">Consulta las máquinas a las que tienes acceso.</p>
@@ -73,6 +75,15 @@ export function AccessView({
             <FieldLabel htmlFor="password">Contraseña</FieldLabel>
             <Input id="password" name="password" type="password" className="min-h-11" required />
           </Field>
+          {allowRemember && (
+            <label className="flex min-h-11 cursor-pointer items-start gap-3">
+              <input type="checkbox" name="rememberMe" className="mt-0.5 size-5 shrink-0 accent-primary" />
+              <span className="grid gap-1 text-sm">
+                <span className="font-medium">Recordarme</span>
+                <span className="text-muted-foreground">Durante 30 días en este navegador. Úsalo solo en un equipo personal.</span>
+              </span>
+            </label>
+          )}
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           <Button type="submit" className="min-h-11 w-full" disabled={pending}>
             {pending ? 'Ingresando…' : 'Ingresar'}

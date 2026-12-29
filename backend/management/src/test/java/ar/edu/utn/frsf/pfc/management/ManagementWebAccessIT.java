@@ -171,7 +171,7 @@ class ManagementWebAccessIT {
         assertThat(rotated.statusCode()).isEqualTo(204);
         var newSession = cookie(rotated, "PFC_SESSION");
         assertThat(newSession).isNotEqualTo(session);
-        problem(get("/machines", session), 401, "SESSION_REQUIRED");
+        problem(get("/machines", session), 403, "ACCESS_DENIED");
         assertThat(get("/machines", newSession).statusCode()).isEqualTo(200);
     }
 
@@ -201,7 +201,7 @@ class ManagementWebAccessIT {
         loadAccounts();
         var session = authenticated(OWNER, OWNER_PASSWORD);
         var token = logoutCsrf(session);
-        NOW.set(START.plus(Duration.ofMinutes(30)));
+        NOW.set(START.plus(Duration.ofHours(4)));
         problem(get("/auth/csrf?purpose=logout", session), 401, "SESSION_REQUIRED");
         problem(logout(session, token), 401, "SESSION_REQUIRED");
     }
@@ -234,10 +234,12 @@ class ManagementWebAccessIT {
         assertThat(response.body()).isEmpty();
         assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
         assertCookie(response, "PFC_SESSION");
-        assertThat(response.headers().allValues("Set-Cookie")).singleElement().asString()
-                .startsWith("PFC_SESSION=;").contains("Max-Age=0");
+        assertThat(response.headers().allValues("Set-Cookie")).hasSize(2)
+                .allMatch(value -> value.contains("Max-Age=0"));
+        assertThat(cookie(response, "PFC_SESSION")).isEqualTo("PFC_SESSION=");
+        assertThat(cookie(response, "PFC_REMEMBER")).isEqualTo("PFC_REMEMBER=");
 
-        problem(get("/machines", session), 401, "SESSION_REQUIRED");
+        problem(get("/machines", session), 403, "ACCESS_DENIED");
         problem(get("/auth/csrf?purpose=logout", session), 401, "SESSION_REQUIRED");
         problem(logout(session, token), 401, "SESSION_REQUIRED");
         assertThat(get("/machines", anotherSession).statusCode()).isEqualTo(200);
@@ -263,7 +265,8 @@ class ManagementWebAccessIT {
                     .satisfiesExactlyInAnyOrder(response -> assertThat(response.statusCode()).isEqualTo(204),
                             response -> problem(response, 401, "SESSION_REQUIRED"));
         }
-        assertThat(jdbc.sql("SELECT count(*) FROM web_session").query(Integer.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM web_session WHERE NOT revoked").query(Integer.class).single())
+                .isZero();
     }
 
     @Test
@@ -293,9 +296,9 @@ class ManagementWebAccessIT {
         problem(login(TECHNICIAN, TECHNICIAN_PASSWORD, first, null), 403, "INVALID_CSRF");
 
         var session = authenticated(TECHNICIAN, TECHNICIAN_PASSWORD);
-        NOW.set(START.plus(Duration.ofMinutes(35)).minusNanos(1));
+        NOW.set(START.plus(Duration.ofMinutes(245)).minusNanos(1));
         assertThat(get("/machines", session).statusCode()).isEqualTo(200);
-        NOW.set(START.plus(Duration.ofMinutes(35)));
+        NOW.set(START.plus(Duration.ofMinutes(245)));
         problem(get("/machines", session), 401, "SESSION_REQUIRED");
     }
 
@@ -343,7 +346,7 @@ class ManagementWebAccessIT {
         jdbc.sql("DELETE FROM web_role_permission WHERE role_id = 'TECHNICAL_SERVICE'").update();
         problem(get("/machines", technician), 403, "ACCESS_DENIED");
         jdbc.sql("UPDATE web_user SET active = false WHERE identifier = :id").param("id", OWNER).update();
-        problem(get("/machines", owner), 401, "SESSION_REQUIRED");
+        problem(get("/machines", owner), 403, "ACCESS_DENIED");
     }
 
     @Test
@@ -400,8 +403,8 @@ class ManagementWebAccessIT {
 
         var logout = logout(owner, logoutCsrf(owner));
         assertThat(logout.statusCode()).isEqualTo(204);
-        assertMachineDecision("000123", owner, "SESSION_REQUIRED");
-        NOW.set(START.plus(Duration.ofMinutes(30)));
+        assertMachineDecision("000123", owner, "ACCESS_DENIED");
+        NOW.set(START.plus(Duration.ofHours(4)));
         assertMachineDecision("000123", technician, "SESSION_REQUIRED");
     }
 
@@ -420,6 +423,203 @@ class ManagementWebAccessIT {
                 .isEqualTo(400);
         assertThat(checkMachine(body + "{}", RECORDS_TOKEN).statusCode()).isEqualTo(400);
         assertThat(checkMachine(" ".repeat(64 * 1024) + body, RECORDS_TOKEN).statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void onlyExplicitActivityRenewsTheIdleDeadlineAndNeverTheAbsoluteDeadline() throws Exception {
+        loadAccounts();
+        var session = authenticated(OWNER, OWNER_PASSWORD);
+        var state = ok(get("/auth/session", session));
+        assertThat(state.get("rememberUntil").isNull()).isTrue();
+        assertTime(state, "serverTime", START);
+        assertTime(state, "expiresAt", START.plus(Duration.ofHours(4)));
+        assertTime(state, "absoluteExpiresAt", START.plus(Duration.ofHours(12)));
+        var token = logoutCsrf(session);
+        NOW.set(START.plus(Duration.ofHours(3)));
+        assertThat(get("/machines", session).statusCode()).isEqualTo(200);
+        assertMachineDecision("000123", session, "ALLOWED");
+        problem(activity(session, null), 403, "INVALID_CSRF");
+        problem(activity(session, csrf(null).token()), 403, "INVALID_CSRF");
+        assertTime(ok(get("/auth/session", session)), "expiresAt", START.plus(Duration.ofHours(4)));
+        for (int hours : List.of(3, 6, 9)) {
+            NOW.set(START.plus(Duration.ofHours(hours)));
+            var renewed = ok(activity(session, token));
+            assertThat(renewed.get("identity")).isEqualTo(state.get("identity"));
+            assertTime(renewed, "serverTime", NOW.get());
+            assertTime(renewed, "expiresAt", START.plus(Duration.ofHours(Math.min(12, hours + 4))));
+            assertTime(renewed, "absoluteExpiresAt", START.plus(Duration.ofHours(12)));
+        }
+        NOW.set(START.plus(Duration.ofHours(12)).minusNanos(1));
+        assertTime(ok(activity(session, token)), "expiresAt", START.plus(Duration.ofHours(12)));
+        NOW.set(START.plus(Duration.ofHours(12)));
+        problem(activity(session, token), 401, "SESSION_REQUIRED");
+        problem(get("/auth/session", session), 401, "SESSION_REQUIRED");
+        problem(restore(session), 401, "SESSION_REQUIRED");
+        assertMachineDecision("000123", session, "SESSION_REQUIRED");
+    }
+
+    @Test
+    void rotatesBothCookiesAfterReopeningAndExpiryWithoutExtendingTheRememberDeadline() throws Exception {
+        loadAccounts();
+        var login = remembered();
+        var session = cookie(login, "PFC_SESSION");
+        var remember = cookie(login, "PFC_REMEMBER");
+        var state = ok(get("/auth/session", session));
+        assertThat(login.headers().allValues("Set-Cookie")).anyMatch(value -> value.startsWith(session + ";")
+                && !value.contains("Max-Age") && !value.contains("Expires"));
+        assertRememberCookie(login, Duration.ofDays(30));
+        assertThat(jdbc.sql("SELECT remember_digest FROM web_session").query(String.class).single())
+                .isEqualTo(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
+                        remember.substring("PFC_REMEMBER=".length()).getBytes(StandardCharsets.US_ASCII))));
+        assertThat(state.get("identity").stringValue()).isNotIn(sessionToken(session), remember.split("=")[1]);
+        var oldToken = logoutCsrf(session);
+        var until = START.plus(Duration.ofDays(30));
+        assertTime(state, "rememberUntil", until);
+        problem(get("/auth/session", remember), 401, "SESSION_REQUIRED");
+        problem(get("/machines", remember), 401, "SESSION_REQUIRED");
+        problem(activity(remember, oldToken), 401, "SESSION_REQUIRED");
+        problem(send("POST", "/auth/session/restore", remember, oldToken, null, null), 403, "INVALID_CSRF");
+        NOW.set(START.plus(Duration.ofHours(1)));
+        var unchanged = restore(session + "; " + remember);
+        assertTime(ok(unchanged), "expiresAt", START.plus(Duration.ofHours(4)));
+        assertThat(unchanged.headers().allValues("Set-Cookie")).noneMatch(value ->
+                value.startsWith("PFC_SESSION=") || value.startsWith("PFC_REMEMBER="));
+
+        var reopened = restore(remember);
+        var restored = ok(reopened);
+        assertTime(restored, "absoluteExpiresAt", NOW.get().plus(Duration.ofHours(12)));
+        assertTime(restored, "expiresAt", NOW.get().plus(Duration.ofHours(4)));
+        assertTime(restored, "rememberUntil", until);
+        assertRememberCookie(reopened, Duration.between(NOW.get(), until));
+        assertThat(restored.get("identity")).isEqualTo(state.get("identity"));
+        assertThat(restored.get("accountIdentity")).isEqualTo(state.get("accountIdentity"));
+        var rotatedSession = cookie(reopened, "PFC_SESSION");
+        var rotatedRemember = cookie(reopened, "PFC_REMEMBER");
+        assertThat(rotatedSession).isNotEqualTo(session);
+        assertThat(rotatedRemember).isNotEqualTo(remember);
+        problem(get("/auth/session", session), 401, "SESSION_REQUIRED");
+        problem(restore(remember), 401, "SESSION_REQUIRED");
+        problem(activity(rotatedSession, oldToken), 403, "INVALID_CSRF");
+        var rotated = rotatedSession + "; " + rotatedRemember;
+        NOW.set(START.plus(Duration.ofHours(5)));
+        problem(activity(rotated, logoutCsrf(rotated)), 401, "SESSION_REQUIRED");
+        problem(get("/auth/session", rotated), 401, "SESSION_REQUIRED");
+        // Cleanup on unrelated login must retain an expired session's independent credential.
+        authenticated(TECHNICIAN, TECHNICIAN_PASSWORD);
+        NOW.set(until.minusSeconds(60));
+        var last = restore(rotated);
+        assertTime(ok(last), "expiresAt", until);
+        assertRememberCookie(last, Duration.ofMinutes(1));
+        var lastSession = cookie(last, "PFC_SESSION");
+        var lastRemember = cookie(last, "PFC_REMEMBER");
+        NOW.set(until.minusNanos(1));
+        assertTime(ok(activity(lastSession, logoutCsrf(lastSession))), "expiresAt", until);
+        NOW.set(until);
+        problem(get("/auth/session", lastSession), 401, "SESSION_REQUIRED");
+        problem(restore(lastRemember), 401, "SESSION_REQUIRED");
+        problem(get("/auth/csrf?purpose=logout", lastRemember), 401, "SESSION_REQUIRED");
+    }
+
+    @Test
+    void requiresBooleanConsentAndRevokesPreviousPersistenceOnFreshLogin() throws Exception {
+        loadAccounts();
+        var login = remembered();
+        var initial = ok(get("/auth/session", cookie(login, "PFC_SESSION")));
+        var sameUser = ok(get("/auth/session", authenticated(OWNER, OWNER_PASSWORD)));
+        var accountId = UUID.fromString(initial.get("accountIdentity").stringValue());
+        assertThat(accountId.toString()).isNotEqualTo(initial.get("identity").stringValue());
+        assertThat(sameUser.get("identity")).isNotEqualTo(initial.get("identity"));
+        assertThat(sameUser.get("accountIdentity")).isEqualTo(initial.get("accountIdentity"));
+        var remember = cookie(login, "PFC_REMEMBER");
+        var context = csrf(null);
+        var cookies = context.cookie() + "; " + remember;
+        var body = JSON.createObjectNode().put("identifier", TECHNICIAN).put("password", TECHNICIAN_PASSWORD);
+        problem(post(body.put("rememberMe", "true").toString(), cookies, context.token()), 400, "INVALID_REQUEST");
+        problem(post(body.putNull("rememberMe").toString(), cookies, context.token()), 400, "INVALID_REQUEST");
+        var replacement = post(body.put("rememberMe", false).toString(), cookies, context.token());
+        assertThat(replacement.statusCode()).isEqualTo(204);
+        assertThat(cookie(replacement, "PFC_REMEMBER")).isEqualTo("PFC_REMEMBER=");
+        problem(restore(remember), 403, "ACCESS_DENIED");
+        problem(get("/auth/session", cookie(login, "PFC_SESSION")), 403, "ACCESS_DENIED");
+        var state = ok(get("/auth/session", cookie(replacement, "PFC_SESSION")));
+        assertThat(state.get("accountIdentity")).isNotEqualTo(initial.get("accountIdentity"));
+        assertThat(state.get("rememberUntil").isNull()).isTrue();
+    }
+
+    @Test
+    void refusesRevokedAccessAndAllowsLogoutWithOnlyTheRememberCookie() throws Exception {
+        loadAccounts();
+        var login = remembered();
+        var session = cookie(login, "PFC_SESSION");
+        var remember = cookie(login, "PFC_REMEMBER");
+        var token = logoutCsrf(remember);
+        jdbc.sql("UPDATE web_user SET active = false WHERE identifier = :id").param("id", OWNER).update();
+        problem(get("/auth/session", session), 403, "ACCESS_DENIED");
+        problem(restore(remember), 403, "ACCESS_DENIED");
+        NOW.set(START.plus(Duration.ofHours(4)));
+        problem(logout(remember, "wrong"), 403, "INVALID_CSRF");
+        assertThat(logout(remember, token).statusCode()).isEqualTo(204);
+        jdbc.sql("UPDATE web_user SET active = true WHERE identifier = :id").param("id", OWNER).update();
+        problem(restore(remember), 403, "ACCESS_DENIED");
+
+        var another = remembered();
+        jdbc.sql("DELETE FROM web_session").update();
+        problem(restore(cookie(another, "PFC_REMEMBER")), 401, "SESSION_REQUIRED");
+    }
+
+    @Test
+    void consumesThePersistentCredentialOnceAndHonorsLogoutAcrossConcurrentRotation() throws Exception {
+        loadAccounts();
+        var remember = cookie(remembered(), "PFC_REMEMBER");
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> restore(remember));
+            var second = executor.submit(() -> restore(remember));
+            var responses = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+            assertThat(responses).extracting(HttpResponse::statusCode).containsExactlyInAnyOrder(200, 401);
+            var rotated = responses.stream().filter(value -> value.statusCode() == 200).findFirst().orElseThrow();
+            var persistent = cookie(rotated, "PFC_REMEMBER");
+            var token = logoutCsrf(persistent);
+            NOW.set(START.plus(Duration.ofHours(4)));
+            var restore = executor.submit(() -> restore(persistent));
+            var logout = executor.submit(() -> logout(persistent, token));
+            assertThat(logout.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(204);
+            var response = restore.get(10, TimeUnit.SECONDS);
+            assertThat(response.statusCode()).isIn(200, 403);
+            if (response.statusCode() == 200) {
+                problem(get("/auth/session", cookie(response, "PFC_SESSION")), 403, "ACCESS_DENIED");
+                problem(restore(cookie(response, "PFC_REMEMBER")), 403, "ACCESS_DENIED");
+            }
+            assertThat(jdbc.sql("SELECT count(*) FROM web_session WHERE NOT revoked").query(Integer.class).single())
+                    .isZero();
+        }
+    }
+
+    private static void assertTime(JsonNode state, String field, Instant expected) {
+        assertThat(Instant.parse(state.get(field).stringValue())).isEqualTo(expected);
+    }
+
+    private static void assertRememberCookie(HttpResponse<String> response, Duration remaining) {
+        assertThat(response.headers().allValues("Set-Cookie")).anyMatch(value -> value.startsWith("PFC_REMEMBER=")
+                && value.contains("Path=/api/v1/auth;") && value.contains("Max-Age=" + remaining.toSeconds() + ";")
+                && value.contains("Secure") && value.contains("HttpOnly") && value.contains("SameSite=Lax")
+                && !value.contains("Domain="));
+    }
+
+    private static HttpResponse<String> remembered() throws Exception {
+        var context = csrf(null);
+        var response = post(JSON.writeValueAsString(Map.of("identifier", OWNER, "password", OWNER_PASSWORD,
+                "rememberMe", true)), context.cookie(), context.token());
+        assertThat(response.statusCode()).isEqualTo(204);
+        return response;
+    }
+
+    private static HttpResponse<String> restore(String cookies) throws Exception {
+        var context = csrf(null);
+        return send("POST", "/auth/session/restore", context.cookie() + "; " + cookies, context.token(), null, null);
+    }
+
+    private static HttpResponse<String> activity(String cookies, String token) throws Exception {
+        return send("POST", "/auth/session/activity", cookies, token, null, null);
     }
 
     private static void assertMachineDecision(String chassis, String session, String expected) throws Exception {

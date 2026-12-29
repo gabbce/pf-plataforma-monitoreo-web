@@ -36,6 +36,24 @@ cargar la máquina ficticia y las cuentas de prueba. Abre
 aplicación y deriva `/api/v1` a Gateway. Gestión valida la sesión y los
 permisos. El navegador administra las cookies.
 
+La sesión web dura hasta 4 horas sin actividad o 12 horas desde el ingreso.
+Con la pestaña visible y enfocada se registra actividad por interacción
+(agrupada durante un minuto) o cada 5 minutos de observación pasiva. El
+refresco de mediciones es independiente. La aplicación avisa 5 minutos antes
+si hará falta ingresar de nuevo.
+
+«Recordarme» es opcional y dura hasta 30 días desde el ingreso original.
+Úsalo solo en un equipo personal. La credencial persistente se rota al
+restaurar el acceso. «Cerrar sesión» revoca ambas credenciales y retira la
+información en las demás pestañas. Sin «Recordarme» se usa una cookie de
+sesión. En equipos compartidos cierra la sesión explícitamente, ya que
+algunos navegadores pueden restaurar pestañas y cookies de sesión.
+
+Al volver al primer plano se comprueba la autorización antes de reanudar
+las lecturas. Ante un vencimiento, la pestaña conserva los controles en
+memoria para la misma cuenta y vuelve a consultar los datos autorizados.
+Una denegación impide la recuperación automática.
+
 Para ver mediciones, ejecuta el [simulador de Station por ciclos](../infrastructure/auxiliary/README.md#ciclos-de-alimentación-y-sesiones-de-trabajo).
 La ficha abre la sesión actual o la última conocida. Si no hay ciclos
 visibles, los originales sin identidad de sesión quedan fuera de esta vista.

@@ -164,24 +164,53 @@ colisión revierte la carga. Para cargar desde un JAR con las variables de
 conexión y contraseñas ya exportadas, ejecutar
 `java -jar backend/management/target/management-0.0.1-SNAPSHOT.jar load-demo-web-accounts`.
 
-El cliente solicita `GET /api/v1/auth/csrf` y envía la cookie del contexto y
-el token en `X-CSRF-TOKEN` al hacer `POST /api/v1/auth/session`. Al ingresar,
-Gestión consume el contexto y establece una cookie nueva `PFC_SESSION`. Las
-cookies usan `Secure`, `HttpOnly`, `SameSite=Lax` y `Path=/api/v1`. Usar el
-host `localhost` para las verificaciones HTTP locales y HTTPS en la demo.
-El contexto previo vence a los 5 minutos y la sesión a los 30 minutos del
-ingreso. Son valores del P1 configurables en el entorno del proceso de Gestión
-mediante `PFC_WEB_CSRF_TTL` y `PFC_WEB_SESSION_TTL`. La API resuelve el
-permiso y la asociación vigentes en cada consulta. El campo
+### Sesión web
+
+Usa `localhost` con un navegador compatible con cookies `Secure` en HTTP
+local y HTTPS en la demo. Las tres cookies usan `Secure`, `HttpOnly` y
+`SameSite=Lax`. El contexto previo `PFC_LOGIN` y la sesión `PFC_SESSION`
+usan `Path=/api/v1`. La credencial persistente `PFC_REMEMBER` se limita
+a `Path=/api/v1/auth`.
+
+Gestión admite estos plazos en el entorno de su proceso.
+
+| Variable | Valor predeterminado | Vigencia |
+| --- | --- | --- |
+| `PFC_WEB_CSRF_TTL` | 5 minutos | Contexto previo al ingreso o la restauración |
+| `PFC_WEB_SESSION_TTL` | 4 horas | Inactividad |
+| `PFC_WEB_ABSOLUTE_TTL` | 12 horas | Máximo desde la emisión de cada sesión |
+| `PFC_WEB_REMEMBER_TTL` | 30 días | Máximo fijo desde el ingreso con Recordarme |
+
+Las rutas siguientes son relativas a `/api/v1/auth`. Cada POST y DELETE
+requiere el token CSRF del contexto correspondiente en `X-CSRF-TOKEN`.
+
+- **Ingreso.** Obtén el contexto mediante `GET /csrf`. Envía `identifier`,
+  `password` y opcionalmente `rememberMe` en `POST /session`. El ingreso
+  devuelve `204` y una cookie de sesión sin persistencia. Solo con
+  `rememberMe: true` se emite la credencial persistente.
+- **Vigencia.** `GET /session` devuelve la hora del servidor, los límites
+  de sesión, el vencimiento del acceso recordado y dos identificadores
+  opacos. `identity` distingue el ingreso y `accountIdentity` permite
+  reconocer la misma cuenta al volver a ingresar. Ninguno autoriza por sí
+  mismo. La consulta y el sondeo de datos no renuevan la sesión.
+- **Actividad.** Obtén el token de `GET /csrf?purpose=logout` y envía
+  `POST /session/activity` sin cuerpo tras una interacción o cada cinco
+  minutos en primer plano. La actividad actualiza la inactividad hasta
+  el límite absoluto.
+- **Restauración.** Ante una sesión ausente o vencida (`401`), obtén un
+  contexto previo con `GET /csrf` y envía `POST /session/restore` sin
+  cuerpo. Si el acceso recordado sigue vigente, Gestión emite otra sesión
+  y rota la credencial sin extender su vencimiento. Conserva `identity`.
+  Si otra pestaña ya restauró la sesión, devuelve su estado sin renovarla.
+  Un `403` por revocación o denegación impide la restauración.
+- **Cierre.** Obtén el token de `GET /csrf?purpose=logout` y envía
+  `DELETE /session`. Basta la credencial recordada vigente si la sesión
+  ya venció. Gestión revoca ambos accesos y responde `204` con ambas
+  cookies expiradas.
+
+La API resuelve el permiso y la asociación vigentes en cada consulta. El campo
 `lastAuthenticatedContactAt` refleja el último contacto autenticado de la
 máquina. Se devuelve `null` hasta que Gestión registra el primero.
-
-Para cerrar la sesión, el cliente solicita `GET /api/v1/auth/csrf?purpose=logout`
-con la cookie `PFC_SESSION` activa y envía el token recibido en `X-CSRF-TOKEN`
-al hacer `DELETE /api/v1/auth/session`. Gestión revoca esa sesión y devuelve
-`204` con la cookie expirada. Una sesión ausente, inválida, vencida o revocada
-recibe `401`. Con una sesión activa, un token ausente, inválido o de otro
-contexto recibe `403`.
 
 Para ejecutar las pruebas de Gestión con Docker disponible, usar
 `./mvnw -pl backend/management -am verify`. Las pruebas de integración usan

@@ -21,6 +21,7 @@ final class WebCookies {
     static final String API = "/api/v1";
     static final String CONTEXT = "PFC_LOGIN";
     static final String SESSION = "PFC_SESSION";
+    static final String REMEMBER = "PFC_REMEMBER";
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Pattern TOKEN_FORMAT = Pattern.compile("[A-Za-z0-9_-]{43}");
@@ -72,12 +73,17 @@ final class WebCookies {
         add(response, builder(name, token).build());
     }
 
+    static void remember(HttpServletResponse response, String token, Duration remaining) {
+        add(response, builder(REMEMBER, token).maxAge(remaining).build());
+    }
+
     static void clear(HttpServletResponse response, String name) {
         add(response, builder(name, "").maxAge(Duration.ZERO).build());
     }
 
     private static ResponseCookie.ResponseCookieBuilder builder(String name, String token) {
-        return ResponseCookie.from(name, token).path(API).secure(true).httpOnly(true).sameSite("Lax");
+        var path = REMEMBER.equals(name) ? API + "/auth" : API;
+        return ResponseCookie.from(name, token).path(path).secure(true).httpOnly(true).sameSite("Lax");
     }
 
     private static void add(HttpServletResponse response, ResponseCookie cookie) {

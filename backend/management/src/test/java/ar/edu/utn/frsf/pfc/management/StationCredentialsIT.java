@@ -133,11 +133,15 @@ class StationCredentialsIT {
         var flyway = POSTGRES.bean(Flyway.class);
         flyway.validate();
         assertThat(flyway.info().applied()).extracting(migration -> migration.getVersion().getVersion())
-                .containsExactly("1", "2", "3", "4", "5", "6", "7");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
         assertThat(jdbc.sql("SELECT instance_id FROM machine_instance ORDER BY instance_id").query(String.class).list())
                 .containsExactly(INSTANCE, "000124");
         assertThat(jdbc.sql("SELECT logout_csrf_token FROM web_session").query(String.class).single())
                 .isEqualTo("v3-csrf");
+        assertThat(jdbc.sql("""
+                SELECT absolute_expires_at = expires_at AND remember_until IS NULL
+                       AND remember_digest IS NULL AND NOT revoked FROM web_session
+                """).query(Boolean.class).single()).isTrue();
         assertThat(jdbc.sql("SELECT element_id FROM audit_record WHERE actor_reference = 'v3-preexisting'")
                 .query(String.class).single()).isEqualTo(INSTANCE);
         assertThat(credentialCount()).isZero();
