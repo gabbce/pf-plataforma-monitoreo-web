@@ -36,6 +36,9 @@ Las sondas Actuator de los servicios son internas.
 
 ## Arranque diario
 
+Para preparar una demostración aislada que no reutilice los volúmenes ni
+los secretos del entorno diario, seguir el [guion de P1](../../docs/guion-demostracion-p1.md).
+
 Desde la raíz, en Linux o WSL, usa `make dev` para preparar la configuración,
 construir y arrancar el entorno central y cargar la máquina ficticia y las
 cuentas de prueba. Abre `http://localhost:8095/` y consulta las credenciales

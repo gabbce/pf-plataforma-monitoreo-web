@@ -48,7 +48,7 @@ def secret(folder, name):
     return path
 
 
-def project(stack, folder, name, suffix, subnets):
+def project(stack, folder, name, suffix, subnets, *, sessions=False):
     manifest = ROOT / "infrastructure" / name / "compose.yaml"
     command = ["docker", "compose", "-p", f"pfc-{name}-{suffix}", "-f", str(manifest)]
     override = folder / f"{name}.json"
@@ -59,7 +59,7 @@ def project(stack, folder, name, suffix, subnets):
     else:
         config = {"services": {"auxiliary": {"environment": {
             "STATION_INSTANCE_ID": CHASSIS, "STATION_PRODUCER_ID": PRODUCER,
-            "STATION_SESSIONS_ENABLED": "false",
+            "STATION_SESSIONS_ENABLED": "true" if sessions else "false",
             "STATION_PLATFORM_URL": f"http://host.docker.internal:{PORT}",
             "STATION_REQUEST_TIMEOUT": "45s"}}}}
     networks = ["default", "ingress", "management-db", "records-db"] if name == "platform" else ["default"]
@@ -322,10 +322,11 @@ class Environment:
     station: Callable
     query: Callable
     postgres: Callable
+    initialize: Callable
 
 
 @contextmanager
-def environment():
+def environment(*, sessions=False):
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable assertions")
     pool = ipaddress.IPv4Network(os.environ.get("PFC_TEST_SUBNET", "10.251.111.0/24"))
@@ -337,20 +338,14 @@ def environment():
         folder = Path(temp)
         print("Building isolated projects", flush=True)
         platform = project(stack, folder, "platform", suffix, subnets)
-        auxiliary = project(stack, folder, "auxiliary", suffix, subnets)
+        auxiliary = project(stack, folder, "auxiliary", suffix, subnets, sessions=sessions)
         run(*platform, "up", "-d", "--wait", "--no-build", timeout=300)
         management = [*platform, "run", "--rm", "-T", "--no-deps"]
-        run(*management, "management", "load-demo-fixture")
         accounts = {f"PFC_DEMO_{role}_PASSWORD": secrets.token_hex(16)
                     for role in ("TECHNICIAN", "OWNER", "UNASSOCIATED_OWNER")}
-        run(*management, *(arg for name in accounts for arg in ("-e", name)), "management",
-            "load-demo-web-accounts", env={**os.environ, **accounts})
         token = secret(folder, "station")
         other = secret(folder, "other")
         invalid = secret(folder, "invalid")
-        for producer, credential in [(PRODUCER, token), ("other-station", other)]:
-            run(*management, "management", "provision-station", CHASSIS, producer, *PERMISSIONS,
-                data=credential.read_text())
 
         def station(*args, credential=None, failure=False):
             mount = ["-v", f"{credential}:/run/secrets/station_token:ro"] if credential else []
@@ -367,13 +362,26 @@ def environment():
             return run(*platform, "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "management",
                        "-v", "ON_ERROR_STOP=1", "-Atc", sql)
 
-        station("provision-storage", DATABASE, CHASSIS, PRODUCER)
+        def initialize():
+            run(*management, "management", "load-demo-fixture")
+            run(*management, *(arg for name in accounts for arg in ("-e", name)), "management",
+                "load-demo-web-accounts", env={**os.environ, **accounts})
+            provision = run(*management, "management", "provision-station", CHASSIS, PRODUCER,
+                            *PERMISSIONS, data=token.read_text())
+            run(*management, "management", "provision-station", CHASSIS, "other-station",
+                *PERMISSIONS, data=other.read_text())
+            if sessions:
+                run(*management, "management", "assign-session-producer", CHASSIS, PRODUCER)
+            station("provision-storage", DATABASE, CHASSIS, PRODUCER)
+            return provision
+
+        initialize()
         run(*auxiliary, "up", "-d", "--wait", "--no-build")
         networks = run("docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}",
                        run(*auxiliary, "ps", "-q", "auxiliary"))
         assert list(json.loads(networks)) == [f"pfc-auxiliary-{suffix}_default"]
         yield Environment(folder, platform, auxiliary, management, accounts, token, other, invalid,
-                          station, query, postgres)
+                          station, query, postgres, initialize)
 
 
 def main():

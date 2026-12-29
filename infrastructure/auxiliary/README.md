@@ -14,6 +14,9 @@ SQLite JDBC 3.54.1.0. La ruta se define mediante la propiedad
 `station.storage.sqlite-path`. El arranque normal requiere una base provisionada.
 La comprobación de salud consulta el archivo sin crearlo.
 
+Para comprobar la inicialización repetida y la configuración antes de
+generar mediciones, seguir el [guion de demostración de P1](../../docs/guion-demostracion-p1.md).
+
 ## Aceptación integrada de P1-05
 
 Desde la raíz, con Python 3.10 o posterior, curl y Docker Desktop con Compose

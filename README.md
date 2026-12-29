@@ -170,6 +170,7 @@ SQLite.
 
 - [Entorno central](infrastructure/platform/README.md)
 - [Auxiliar de Station](infrastructure/auxiliary/README.md)
+- [Guion de demostración de P1 y preparación aislada](docs/guion-demostracion-p1.md)
 
 ### Código de referencia: AgroTrack
 
