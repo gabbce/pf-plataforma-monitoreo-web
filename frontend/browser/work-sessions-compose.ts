@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 import { chromium, type Page } from 'playwright'
+import { capture } from './capture.ts'
 
 type Stored = {
   context: { sourceId: string }
@@ -62,6 +63,7 @@ async function checkPanel(page: Page, name: string, { original, receivedAt, cont
   await panel.getByText(decimal.format(Number(original.payload.value)), { exact: true }).waitFor()
   await panel.getByText(original.payload.unit, { exact: true }).waitFor()
   await panel.getByText('Válida', { exact: true }).waitFor()
+  if (!singleSession && page.viewportSize()?.width === 360) await capture(page, 'detalle', false)
   assert.deepEqual(await panel.locator('time').evaluateAll(times => times.map(node => ({
     instant: node.getAttribute('datetime'), label: node.textContent?.replace(',', ''),
   }))), [time(original.occurredAt), time(receivedAt)])
@@ -107,12 +109,17 @@ async function checkPages(page: Page, variable: Series) {
 async function run(page: Page) {
   page.setDefaultTimeout(15_000)
   await page.goto(base)
+  await page.getByLabel('Usuario', { exact: true }).waitFor()
+  if (!singleSession) await capture(page, 'ingreso')
   await page.getByLabel('Usuario', { exact: true }).fill('tecnico-ejemplo')
   await page.getByLabel('Contraseña', { exact: true }).fill(password!).catch(() => {
     throw new Error('Unable to fill password')
   })
   await page.getByRole('button', { name: 'Ingresar' }).click()
-  await page.getByRole('link', { name: /Ver máquina.*000123/ }).click()
+  const machine = page.getByRole('link', { name: /Ver máquina.*000123/ })
+  await machine.waitFor()
+  if (!singleSession) await capture(page, 'maquinas')
+  await machine.click()
   if (singleSession) {
     await page.getByRole('region', { name: 'Sesión de trabajo' }).getByText('Finalizada', { exact: true }).waitFor()
   } else {
@@ -123,8 +130,13 @@ async function run(page: Page) {
     await page.getByText('Resumen histórico').waitFor()
   }
   for (const variable of [rpm, coolant]) await checkChart(page, variable)
+  if (!singleSession) await capture(page, 'ficha')
 
   await page.getByRole('link', { name: 'Ver historial' }).click()
+  if (!singleSession) {
+    await page.getByRole('link', { name: /Finalizada.*Ver sesión/ }).waitFor()
+    await capture(page, 'sesiones')
+  }
   const consult = page.getByRole('button', { name: 'Consultar', exact: true })
   const from = page.getByLabel('Desde', { exact: true })
   const to = page.getByLabel(/^Hasta/)
@@ -202,6 +214,7 @@ async function run(page: Page) {
   await page.getByText(/fin exclusivo/).waitFor()
   const filtered = { ...coolant, rows: coolant.rows.slice(10, 30) }
   await checkChart(page, filtered)
+  await capture(page, 'intervalo')
   assert.deepEqual(await page.locator('tbody time').evaluateAll(times => times.map(node => node.getAttribute('datetime'))),
     filtered.rows.map(row => row.original.occurredAt))
   assert.equal(await page.getByRole('navigation', { name: 'Paginación de registros' }).count(), 0)
@@ -209,6 +222,7 @@ async function run(page: Page) {
     await page.setViewportSize({ width, height: 820 })
     await checkChart(page, filtered)
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth)
+    await capture(page, 'historico')
     await points(page, coolant.name).nth(10).tap()
     await checkPanel(page, coolant.name, filtered.rows[10])
   }

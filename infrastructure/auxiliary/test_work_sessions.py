@@ -155,9 +155,18 @@ def live(e, start_sync, get, second, history):
         power = e.station("power-on")
         fourth = re.search(r"power=ON workSessionId=(\S+) sessionSequence=4 ", power)[1]
         wait_for("finished")
-        sessions = get("work-sessions")["items"]
-        assert len(sessions) == 4 and all(item["status"] == "FINISHED" for item in sessions[1:])
-        assert sessions[0]["workSessionId"] == fourth and sessions[0]["status"] == "IN_PROGRESS"
+        # The browser can see the empty cycle before its first separate activity pulse.
+        deadline = time.monotonic() + 30
+        while True:
+            sessions = get("work-sessions")["items"]
+            assert len(sessions) == 4 and all(item["status"] == "FINISHED" for item in sessions[1:])
+            assert sessions[0]["workSessionId"] == fourth, "Unexpected latest cycle"
+            status = sessions[0]["status"]
+            if status == "IN_PROGRESS":
+                break
+            assert status == "END_UNCONFIRMED", status
+            assert time.monotonic() < deadline, "No fresh activity for the fourth cycle"
+            time.sleep(0.5)
         assert sessions[1]["workSessionId"] == third
         assert sessions[2]["workSessionId"] == second and sessions[2]["endedAt"] == NEXT_START
         assert history("engine.rpm", 1)["total"] == 60

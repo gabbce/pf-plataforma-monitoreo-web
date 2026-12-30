@@ -5,6 +5,10 @@ La preparación automática comprueba que repetir la inicialización conserva
 esa situación. Para recorrer la web a mano se usa un entorno aparte que
 permanece disponible hasta que el operador lo detiene.
 
+Para elegir qué recorrido repetir, consultar la [matriz de los 20 criterios
+de P1](cobertura-p1.md). Incluye la generación opcional de capturas y el
+método para medir la consulta histórica.
+
 ## Preparación automática
 
 Ejecutar desde la raíz en Linux o WSL con Docker Desktop, contenedores Linux,

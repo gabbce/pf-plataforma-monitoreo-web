@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { chromium } from 'playwright'
+import { capture } from './capture.ts'
 
 const [, , base, folder] = process.argv
 const password = process.env.PFC_DEMO_TECHNICIAN_PASSWORD
@@ -97,6 +98,7 @@ try {
   const later = await ages.allTextContents()
   assert.equal(later.length, 2)
   assert.ok(later.every((text, i) => seconds(text) > seconds(prior[i])))
+  await capture(page, 'sin-enlace', false)
   await signal('stale')
   const recovered = await waitForStatus('Vigente')
   assert.ok(recovered.every((stamp, i) => stamp > stalled[i]))

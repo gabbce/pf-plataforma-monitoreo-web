@@ -85,16 +85,19 @@ proyectos Compose disponibles.
    rota las cookies sin cambiar `identity` ni `rememberUntil`. Cierra con
    la sesión vencida y el acceso recordado aún vigente. Comprueba que las
    credenciales revocadas no permiten recuperar el acceso.
-2. **Persistencia e idempotencia.** Envía los veinte registros de la corrida
-   principal desde el auxiliar y cuenta los originales en Registros. Reenvía
-   el mismo contenido con los mismos identificadores, por ejemplo tras perder
-   la respuesta, y comprueba que siguen siendo veinte. Contrasta
+2. **Persistencia e idempotencia.** Envía los 120 DATA de la [corrida
+   principal](guion-demostracion-p1.md#referencia-de-la-corrida-principal).
+   Reenvía el mismo contenido con los mismos identificadores, por ejemplo tras
+   perder la respuesta, y comprueba que siguen siendo 120 DATA. Cuenta aparte
+   el inicio y el cierre de sesión. Los 20 DATA corresponden a la regresión
+   de diez minutos. Contrasta
    `ACCEPTED` y `ALREADY_STORED` con la conservación durable. Repite con
    credenciales técnicas inválidas, revocadas o ajenas a la Instancia.
    Verifica que el auxiliar mantiene pendientes al perder conectividad y
    recupera el envío en una sesión con alimentación y red.
-3. **Histórico y lecturas recientes.** Usa una consulta por variable con
-   intervalo de ocurrencia `[from,to)`. Reutiliza `asOf` en la tabla, todas
+3. **Histórico y lecturas recientes.** Consulta la sesión completa por
+   variable y comprueba que incluye la última o única muestra. Repite con
+   el intervalo opcional `[from,to)`. Reutiliza `asOf` en la tabla, todas
    las páginas y las series del gráfico. Verifica orden por ocurrencia e
    identificador, total, inclusión de `from` y exclusión de `to`. Comprueba
    por separado un registro tardío ocurrido bajo la fuente A y recibido

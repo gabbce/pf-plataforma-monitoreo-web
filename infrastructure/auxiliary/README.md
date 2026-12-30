@@ -149,9 +149,15 @@ intervalo y puntos, sin repetir la consulta. Para ambas variables
 exige muestras cuya ocurrencia esté dentro del corte de enlace y cuya
 recepción sea posterior al último instante observado sin conexión. Repite
 el corte al apagar y comprueba la entrega del cierre en el siguiente
-encendido. Revoca el permiso de consulta y verifica la retirada de los datos
+encendido. El nuevo inicio puede verse antes de su primera señal de
+actividad. El verificador espera hasta 30 s a que ese mismo ciclo pase a
+En curso, sin cambiar el umbral de actividad del producto.
+Revoca el permiso de consulta y verifica la retirada de los datos
 de la ficha. Por último, contrasta la cola local confirmada con los originales
 almacenados en la plataforma.
+
+Para obtener capturas sin sobrescribir archivos previos, consultar la
+[regeneración opcional de evidencia de P1](../../docs/cobertura-p1.md#regeneración-opcional).
 
 Complementan el recorrido las pruebas con reloj controlado de Gestión
 y Registros, las de Station con transporte interrumpido o confirmación
