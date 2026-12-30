@@ -30,6 +30,11 @@ DATABASE = "/var/lib/station/station.sqlite"
 PERMISSIONS = ["CONFIGURATION_READ", "CONFIGURATION_RESULTS_WRITE", "RECORDS_WRITE"]
 
 
+def instant(timestamp):
+    # Docker and Java may emit nanoseconds. Python 3.10 accepts up to six digits.
+    return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", timestamp).replace("Z", "+00:00"))
+
+
 def run(*args, data=None, env=None, failure=False, timeout=150):
     result = subprocess.run(args, cwd=ROOT, input=data, capture_output=True, text=True,
                             timeout=timeout, env=env)
@@ -464,9 +469,17 @@ def main():
         new = query(records)
         assert new[:120] == local and len({r[0] for r in new}) == 140
         assert [r[1] for r in new[120:]] == list(range(121, 141))
-        started = time.monotonic()
-        _, output = simulate("--simulation.mode=realtime", "--simulation.duration=PT6S")
-        assert time.monotonic() - started >= 6 and "mode=REALTIME nextSecond=6" in output
+        # Compare the persisted run start with Docker's timestamp on completion.
+        # Container and JVM startup time must not count towards the six seconds.
+        paced = run(*auxiliary, "run", "-d", "--no-deps", "auxiliary", "simulate",
+                    "--simulation.base=" + BASE, "--simulation.mode=realtime", "--simulation.duration=PT6S")
+        assert run("docker", "wait", paced, timeout=90) == "0"
+        output = run("docker", "logs", "--timestamps", paced)
+        completed = re.search(r"(?m)^(\S+) runId=(\S+) state=COMPLETED mode=REALTIME nextSecond=6 ", output)
+        assert completed, "Missing the real-time completion report"
+        [(run_id, started)] = query("SELECT run_id, started_at FROM simulation WHERE mode='REALTIME'")
+        assert run_id == completed[2]
+        assert instant(completed[1]) - instant(started) >= timedelta(seconds=6)
         assert "rpmReads=6 coolantReads=3 records=2" in output
         worker = run(*auxiliary, "run", "-d", "--no-deps", "auxiliary", "simulate", "--simulation.mode=continuous")
         for _ in range(30):

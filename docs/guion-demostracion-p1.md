@@ -250,13 +250,6 @@ en una ventana privada y recorrer la misma sesión. Comprobar el intervalo,
 las 60 mediciones por variable y sus primeras recepciones. La persistencia
 en los volúmenes no demuestra la existencia de un respaldo independiente.
 
-| Escenario separado | Qué observar |
-|---|---|
-| [Regresión de Station](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-05) | 20 DATA, ritmo en tiempo real, reinicio, pendientes y parada explícita. |
-| [Monitoreo conectado](../infrastructure/auxiliary/test_work_sessions.py) | En otra instalación, habilitar la sincronización, abrir la ficha e iniciar la corrida continua sin fechas fijas. Interrumpir solo la comunicación del emisor y comprobar la adquisición local, la antigüedad y la recuperación automática. |
-| [Casos controlados](guia-backend.md#comprobar-los-recorridos-funcionales) | Umbrales de las sesiones y del acceso, pérdida de respuesta, conflictos, tardíos y cambios de fuente o configuración. |
-| [Interacción web](guia-frontend.md#verificar-los-recorridos) | Contrastar los recorridos con respuestas controladas y con servicios reales. Revisar foco, zoom independiente por gráfico, selección y renovación del acceso. |
-
 Para detener la copia manual conservando los volúmenes, ejecutar en la
 misma consola y guardar la ruta y los nombres de ambos proyectos. No
 compartir la carpeta privada, credenciales, cabeceras ni cookies en capturas.
@@ -266,6 +259,60 @@ compartir la carpeta privada, credenciales, cabeceras ni cookies en capturas.
 "${central[@]}" stop
 printf 'Directorio %s\nProyectos pfc-platform-%s y pfc-auxiliary-%s\n' "$stage" "$suffix" "$suffix"
 ```
+
+## Continuidad, reconciliación y casos excepcionales
+
+Ejecutar desde la raíz de la copia de trabajo, en otra consola. Usar
+los [requisitos del auxiliar](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-06)
+y reservar puertos y redes libres. Cada verificador crea y limpia sus
+propios proyectos temporales. La corrida principal se mantiene aparte.
+
+```bash
+PFC_TEST_PORT=18160 PFC_TEST_SUBNET=10.251.160.0/24 python3 infrastructure/auxiliary/test_compose.py
+PFC_TEST_PORT=18161 PFC_TEST_SUBNET=10.251.161.0/24 python3 infrastructure/auxiliary/test_work_sessions.py
+PFC_TEST_PORT=18162 PFC_TEST_SUBNET=10.251.162.0/24 python3 infrastructure/auxiliary/test_recovery.py
+```
+
+| Recorrido conectado | Qué comprobar |
+|---|---|
+| [Modos de simulación](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-05) | Diez minutos generan 20 DATA. El modo real respeta la duración configurada. El modo continuo retoma el avance tras reiniciar y permanece detenido tras una parada explícita. |
+| [Ficha abierta en Chromium](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-06) | Con la ficha abierta, iniciar la corrida continua por consola. Cortar solo el enlace del emisor. Aumentan los registros locales y la antigüedad, con calidad válida y la web disponible. La pérdida de vigencia no informa de una detención mecánica. Al reconectar, ambas variables se actualizan sin recarga ni envío manual y el histórico mantiene los filtros. |
+| [Reinicio sin adquisición activa](../infrastructure/auxiliary/README.md#recuperación-sin-corrida-activa) | Comprobar la cola en SQLite, el mismo ciclo tras reiniciar, la primera recepción del reenvío y las fuentes a ambos lados de la medianoche. Contrastar el corte previo con el actualizado. |
+
+### Límites con reloj o respuestas controladas
+
+Con Java 25, Docker, Node, las dependencias del frontend y del contrato
+instaladas y Chromium disponible, ejecutar desde la raíz.
+
+```bash
+make test
+make test-web
+```
+
+- **Station.** En `WorkSessionDeliveryTests`, contrastar la prioridad del
+  cierre con envíos en curso, la falta de enlace y la respuesta perdida.
+  El siguiente encendido reenvía el mismo cierre pendiente. Un corte abrupto
+  deja el ciclo sin un aviso de apagado.
+- **Sesiones.** En `StoredDataRecordsIT`, comprobar el estado a los 3599,
+  3600 y 3601 segundos desde la última actividad fresca. Solo la actividad
+  autenticada, vigente y de secuencia nueva del mismo ciclo puede devolverlo
+  a En curso. Un ciclo posterior finaliza el anterior incluso antes del
+  umbral. Los tardíos y el cierre explícito corrigen su límite sin reabrirlo
+  ni cambiar consultas anteriores. Contrastar también sesión vacía y muestra
+  única.
+- **Mediciones.** Comprobar reintento ante escritura incierta y separación
+  entre calidad, contacto y vigencia por variable. La vigencia se calcula
+  desde la ocurrencia y cambia al alcanzar el umbral. Sin regla o ante una
+  ocurrencia futura queda indeterminada.
+- **Acceso.** En `ManagementWebAccessIT`, contrastar antes, al cumplir y
+  después de las 4 h de inactividad, 12 h desde el ingreso y 30 días fijos
+  con «Recordarme». Verificar rotación concurrente y revocación. En
+  [Chromium con respuestas controladas](guia-frontend.md#verificar-los-recorridos),
+  comprobar el aviso de cinco minutos, la renovación por interacción o en
+  primer plano, la reapertura con y sin persistencia, el cierre y la
+  denegación en dos pestañas. El sondeo no renueva la sesión. Un error
+  transitorio conserva el último resultado autorizado con advertencia.
+  Una denegación retira los datos y una respuesta tardía no los restituye.
 
 ## Despliegue de la demo
 

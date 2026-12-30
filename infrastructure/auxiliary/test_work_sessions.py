@@ -6,11 +6,10 @@ import re
 import subprocess
 import time
 from contextlib import contextmanager
-from datetime import datetime
 
 from test_compose import (
     CHASSIS, NEXT_START, PORT, PRODUCER, ROOT, check_sessions, check_web_sessions,
-    compare_scenario, environment, run, snapshot, web_client,
+    compare_scenario, environment, instant, run, snapshot, web_client,
 )
 
 PASSWORD = "PFC_DEMO_TECHNICIAN_PASSWORD"
@@ -78,8 +77,13 @@ def offline(e):
         run("docker", "network", "connect", network, sender)
 
 
-def instant(timestamp):
-    return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+def continuous_progress(e):
+    # simulation-status reads scenario_run.next_position from SQLite in a transaction.
+    # Copying the database file while the acquisition process writes is unsafe.
+    status = e.station("simulation-status")
+    match = re.search(r"runId=(\S+) state=RUNNING mode=CONTINUOUS .* records=(\d+)", status)
+    assert match, "Continuous acquisition stopped while offline"
+    return match[1], int(match[2])
 
 
 def additions(previous, current):
@@ -118,20 +122,29 @@ def live(e, start_sync, get, second, history):
         with offline(e):
             before = snapshot(e.platform)
             lost = instant(get("work-sessions/latest")["asOf"])
+            run_id, initial_count = continuous_progress(e)
             wait_for("stale")
-            assert "state=RUNNING mode=CONTINUOUS" in e.station("simulation-status")
+            same_run, current_count = continuous_progress(e)
+            assert same_run == run_id and current_count > initial_count
             assert snapshot(e.platform) == before
+            print(f"Offline acquisition added {current_count - initial_count} undelivered records", flush=True)
             frozen = get("work-sessions/latest")
             current = frozen["session"]
             assert current["workSessionId"] == third and current["status"] == "IN_PROGRESS"
         wait_for("recovered")
-        resumed = snapshot(e.platform)
-        delivered = additions(before, resumed)
-        # Both signals must include samples acquired during the outage, delivered after it.
+        # A fresh pair can arrive ahead of the backlog. Wait for the pre-reconnect
+        # readings of both variables before checking their identity and timestamps.
+        deadline = time.monotonic() + 90
         cutoff = instant(frozen["asOf"])
-        delayed = {row["original"]["definitionId"] for row in delivered
-                   if lost < instant(row["original"]["occurredAt"]) < cutoff < instant(row["receivedAt"])}
-        assert delayed == {"engine.rpm", "engine.coolant_temperature"}, delayed
+        while True:
+            resumed = snapshot(e.platform)
+            delivered = additions(before, resumed)
+            delayed = {row["original"]["definitionId"] for row in delivered
+                       if lost < instant(row["original"]["occurredAt"]) < cutoff < instant(row["receivedAt"])}
+            if delayed == {"engine.rpm", "engine.coolant_temperature"}:
+                break
+            assert time.monotonic() < deadline, delayed
+            time.sleep(1)
         print("Both variables acquired offline and delivered on reconnection", flush=True)
         with offline(e) as sender:
             output = run("docker", "exec", sender, "java", "-jar", "/app/app.jar", "power-off")

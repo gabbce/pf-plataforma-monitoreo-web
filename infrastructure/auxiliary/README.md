@@ -61,6 +61,10 @@ dos páginas revoca el permiso de lectura del rol técnico en la base temporal
 de Gestión y exige un `403` con la misma sesión y el mismo corte.
 
 Los casos de diez minutos, ritmo real y ejecución continua se generan aparte.
+Para el intervalo real de seis segundos se compara el inicio registrado en
+SQLite con la marca de Docker del mensaje de finalización. Se excluye el
+arranque de la JVM. El reloj controlado de `SimulationTests` permite
+comprobar también los instantes de lectura y el límite exclusivo.
 Se interrumpe la ejecución continua para recuperar su avance y se verifica
 que una parada explícita impida otra reanudación.
 
@@ -136,7 +140,12 @@ abierta y otra selección histórica fija. Para acortar la prueba, registra
 ambas variables cada 4 s, sincroniza cada segundo, emite actividad cada 2 s
 y aplica umbrales de vigencia de 15 s para RPM y 20 s para temperatura.
 Son parámetros exclusivos de la simulación. Desconecta solo la red del
-emisor temporal y comprueba la pérdida de vigencia. Para ambas variables
+emisor temporal y comprueba la pérdida de vigencia y el aumento de la
+antigüedad de las mismas muestras. Durante el corte, `simulation-status`
+lee el avance persistido en SQLite. Los registros nuevos del mismo proceso
+quedan sin entregar mientras el conjunto central permanece estable.
+Se comprueba en otra pestaña que el histórico conserva temperatura,
+intervalo y puntos, sin repetir la consulta. Para ambas variables
 exige muestras cuya ocurrencia esté dentro del corte de enlace y cuya
 recepción sea posterior al último instante observado sin conexión. Repite
 el corte al apagar y comprueba la entrega del cierre en el siguiente
@@ -150,6 +159,38 @@ perdida y las [pruebas de interfaz](../../docs/guia-frontend.md#verificar-los-re
 con respuestas controladas. Esos escenarios se ejecutan por separado para
 conservar la hora de referencia y reproducir los límites temporales sin
 esperas reales de horas o días.
+
+## Recuperación sin corrida activa
+
+Con los requisitos de P1-05, elegir un puerto y una red libres y ejecutar
+desde la raíz del repositorio.
+
+```sh
+PFC_TEST_PORT=18162 PFC_TEST_SUBNET=10.251.162.0/24 \
+  python3 infrastructure/auxiliary/test_recovery.py
+```
+
+El [verificador](test_recovery.py) usa proyectos y volúmenes temporales
+propios, con la misma limpieza que P1-06. Genera dos pares de mediciones
+en una misma sesión de trabajo, a las 23:59 y las 00:00 de Argentina.
+Desconecta el contenedor de adquisición y consulta SQLite entre corridas
+acotadas, sin escritores activos. La cola pasa de cero a dos y a cuatro
+pendientes. La web sigue disponible y todavía no muestra mediciones.
+
+Antes de reiniciar el emisor se cambia la fuente de RPM en Gestión a partir
+de medianoche y se aplica una configuración nueva en Station. El adaptador
+de prueba envía primero la segunda medición de RPM a la API real y retiene
+la confirmación. La plataforma ya tiene ese original y Station aún lo
+considera pendiente. El reinicio del software conserva el ciclo de
+alimentación y activa la sincronización sin iniciar otra adquisición.
+
+Se esperan tres altas y un reenvío reconocido. La lectura anterior a
+medianoche conserva `rpm-b`, la de medianoche usa `rpm-c` y ambas mantienen
+la versión aplicada al adquirirlas. La consulta con el corte previo sigue
+mostrando una sola muestra. El histórico actualizado incorpora las tardías
+sin desplazar las más recientes del resumen. Un cambio de valor con el
+mismo identificador debe producir `RECORD_ID_CONFLICT` y dejar intactos
+el original y su primera recepción.
 
 ## Provisión local
 

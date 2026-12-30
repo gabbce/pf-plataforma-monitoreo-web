@@ -237,6 +237,51 @@ test('sign-out in another tab removes the active machine and its reading panel',
   assert.equal(await page.getByRole('dialog').count(), 0)
 })
 
+test('a revoked session stays inaccessible in both tabs after the background tab resumes', async context => {
+  const page = await openPage(context)
+  const workspace = page.context()
+  await page.clock.install({ time: new Date(current.value.asOf) })
+  const other = await workspace.newPage()
+  let revoked = false
+  let restores = 0
+  const reads: string[] = []
+  await workspace.route('**/api/v1/auth/session', route => revoked
+    ? route.fulfill({ status: 403 })
+    : route.fulfill({ json: {
+        identity: 'browser-workspace', accountIdentity: 'operator', serverTime: current.value.asOf,
+        expiresAt: '2026-01-15T12:12:00Z', absoluteExpiresAt: '2026-01-15T12:12:00Z',
+        rememberUntil: '2026-02-01T12:11:00Z',
+      } }))
+  await workspace.route('**/api/v1/auth/session/restore', route => {
+    restores++
+    return route.fulfill({ status: 403 })
+  })
+  for (const tab of [page, other]) {
+    await openDetail(tab)
+    await tab.getByRole('region', { name: 'Últimas lecturas' }).waitFor()
+    await tab.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
+    await tab.getByRole('dialog').waitFor()
+    await setHidden(tab, true)
+  }
+  revoked = true
+  workspace.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith(machinePath)) reads.push(request.url())
+  })
+  await page.clock.fastForward(61_000)
+  for (const tab of [page, other]) {
+    await tab.getByText('Sesión en pausa').waitFor()
+    await assertDetailHidden(tab)
+    assert.equal(await tab.getByRole('dialog').count(), 0)
+    await tab.bringToFront()
+    await setHidden(tab, false)
+    await tab.getByText('Acceso denegado', { exact: true }).waitFor()
+    await assertDetailHidden(tab)
+  }
+  await page.clock.fastForward(301_000)
+  assert.equal(restores, 0)
+  assert.deepEqual(reads, [])
+})
+
 test('remember me is opt-in and a manual deadline gives five minutes of notice', async context => {
   const page = await openPage(context)
   await page.clock.install({ time: new Date(current.value.asOf) })
@@ -591,6 +636,7 @@ test('a live refresh publishes a complete cut, keeps the chart and preserves the
     await route.fulfill({ json: { asOf, page: 1, size: 100, total: items.length, items } })
   })
   const original = await chart.locator('svg.recharts-surface').first().elementHandle()
+  assert.ok(original, 'Expected the original chart before the refresh')
   await page.getByRole('button', { name: 'Ver detalle de RPM del motor' }).click()
   const panel = page.getByRole('dialog')
   await panel.waitFor()

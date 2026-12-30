@@ -563,6 +563,10 @@ class StoredDataRecordsIT {
         var initial = OCCURRENCE.plusSeconds(15);
         var sample = data("rpm", 2, initial, A, 1);
         assertThat(sessions.store(sample, historical).status()).isEqualTo(STORED);
+        assertThat(sessions.activity(pulse(A, 1, 1, clock.instant()), clock.instant())).isTrue();
+        clock.set(FIRST_RECEIPT.plusSeconds(1));
+        var activeCut = reads.issueCut();
+        assertThat(sessions.at("000123", A, activeCut).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
         assertThat(sessions.store(event("new", 5, START, OCCURRENCE.plusSeconds(60), B, 2), null).status())
                 .isEqualTo(STORED);
         clock.set(LATER_RECEIPT);
@@ -573,7 +577,7 @@ class StoredDataRecordsIT {
         assertThat(old.durationSeconds()).isEqualTo(15L);
         assertThat(sessions.at("000123", B, cut).orElseThrow().status()).isEqualTo(State.END_UNCONFIRMED);
         assertThat(sessions.at("123", A, cut)).isEmpty();
-        assertThat(sessions.activity(pulse(A, 1, 1, LATER_RECEIPT), clock.instant())).isFalse();
+        assertThat(sessions.activity(pulse(A, 1, 2, LATER_RECEIPT), clock.instant())).isFalse();
         assertThat(sessions.store(sample, context("replacement")))
                 .isEqualTo(new Result(ALREADY_STORED, OPERATIONAL, FIRST_RECEIPT));
         assertThat(stored("000123", "rpm").get("context", Document.class).getString("sourceId"))
@@ -588,6 +592,7 @@ class StoredDataRecordsIT {
         clock.set(LATER_RECEIPT.plusSeconds(2));
         var restarted = readings(clock);
         var reopened = sessions(restarted, clock);
+        assertThat(reopened.at("000123", A, activeCut).orElseThrow().status()).isEqualTo(State.IN_PROGRESS);
         assertThat(reopened.at("000123", A, cut)).contains(old);
         assertThat(reopened.at("000123", A, restarted.issueCut()).orElseThrow().durationSeconds()).isEqualTo(30L);
         assertThat(reopened.store(end, null).status()).isEqualTo(ALREADY_STORED);
@@ -968,6 +973,16 @@ class StoredDataRecordsIT {
             assertThat(expired.items().getLast().measurement()).isEqualTo(latest.items().getLast().measurement());
         }
         assertThat(queries.measurements("000123", A, first.asOf())).isEqualTo(first);
+        var future = coolantDeadline.plusSeconds(10);
+        assertThat(store.store(data("future", 3, future, A, 1), context("sensor-a")).status()).isEqualTo(STORED);
+        clock.set(future.minusSeconds(1));
+        var pending = queries.measurements("000123", A, null);
+        assertThat(pending.items()).extracting(MeasurementReads.LatestMeasurement::freshness)
+                .containsExactly(Freshness.UNKNOWN, Freshness.STALE);
+        assertThat(pending.items().getFirst().measurement().occurredAt()).isEqualTo(future);
+        clock.set(future);
+        assertThat(queries.measurements("000123", A, null).items().getFirst().freshness()).isEqualTo(Freshness.CURRENT);
+        assertThat(queries.measurements("000123", A, pending.asOf())).isEqualTo(pending);
     }
 
     @Test
