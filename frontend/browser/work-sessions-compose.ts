@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { chromium, type Page } from 'playwright'
 
 type Stored = {
+  context: { sourceId: string }
   original: {
     workSessionId: string
     recordId: string
@@ -19,7 +20,8 @@ const [, , base, fixture] = process.argv
 const password = process.env.PFC_DEMO_TECHNICIAN_PASSWORD
 delete process.env.PFC_DEMO_TECHNICIAN_PASSWORD
 assert.ok(password && fixture && /^http:\/\/127\.0\.0\.1:\d+$/.test(base))
-const { sessionId, records }: { sessionId: string; records: Stored[] } = JSON.parse(await readFile(fixture, 'utf8'))
+type Reference = { sessionId: string; records: Stored[]; singleSession?: boolean }
+const { sessionId, records, singleSession = false }: Reference = JSON.parse(await readFile(fixture, 'utf8'))
 assert.equal(records.length, 120)
 assert.ok(records.every(row => row.original.workSessionId === sessionId))
 
@@ -54,7 +56,7 @@ async function checkChart(page: Page, { name, rows }: Series) {
     rows.map(row => row.original.recordId))
 }
 
-async function checkPanel(page: Page, name: string, { original, receivedAt }: Stored) {
+async function checkPanel(page: Page, name: string, { original, receivedAt, context }: Stored) {
   const panel = page.getByRole('dialog')
   await panel.getByRole('heading', { name, exact: true }).waitFor()
   await panel.getByText(decimal.format(Number(original.payload.value)), { exact: true }).waitFor()
@@ -64,6 +66,7 @@ async function checkPanel(page: Page, name: string, { original, receivedAt }: St
     instant: node.getAttribute('datetime'), label: node.textContent?.replace(',', ''),
   }))), [time(original.occurredAt), time(receivedAt)])
   await panel.getByText('Contexto del registro').click()
+  await panel.getByText(context.sourceId, { exact: true }).waitFor()
   await panel.getByText(original.appliedConfigVersion, { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'hidden' })
@@ -81,12 +84,16 @@ async function checkPages(page: Page, variable: Series) {
       return { instant: stamp.dateTime, label: stamp.innerText.replace(',', ''),
         cells: Array.from(item.querySelectorAll('td:nth-child(2) span'), node => node.textContent) }
     }))
-    assert.deepEqual(visible, rows.slice(index * 20, index * 20 + 20).map(({ original }) => ({
+    const pageRows = rows.slice(index * 20, index * 20 + 20)
+    assert.deepEqual(visible, pageRows.map(({ original }) => ({
       ...time(original.occurredAt),
       cells: [decimal.format(Number(original.payload.value)) + ' ' + original.payload.unit, 'Válida'],
     })))
-    await table.nth(sample % 20).getByRole('button').click()
-    await checkPanel(page, name, rows[sample])
+    for (const [offset, row] of pageRows.entries()) {
+      if (!singleSession && row !== rows[sample]) continue
+      await table.nth(offset).getByRole('button').click()
+      await checkPanel(page, name, row)
+    }
     const dot = points(page, name).nth(sample)
     await dot.hover()
     const tip = page.getByRole('tooltip')
@@ -106,11 +113,15 @@ async function run(page: Page) {
   })
   await page.getByRole('button', { name: 'Ingresar' }).click()
   await page.getByRole('link', { name: /Ver máquina.*000123/ }).click()
-  await page.getByText('Sin mediciones en esta sesión.').waitFor()
-  assert.equal(await page.locator('.recharts-dot').count(), 0)
-  await page.getByRole('combobox', { name: 'Elegir sesión' }).click()
-  await page.getByRole('option', { name: /Finalizada/ }).click()
-  await page.getByText('Resumen histórico').waitFor()
+  if (singleSession) {
+    await page.getByRole('region', { name: 'Sesión de trabajo' }).getByText('Finalizada', { exact: true }).waitFor()
+  } else {
+    await page.getByText('Sin mediciones en esta sesión.').waitFor()
+    assert.equal(await page.locator('.recharts-dot').count(), 0)
+    await page.getByRole('combobox', { name: 'Elegir sesión' }).click()
+    await page.getByRole('option', { name: /Finalizada/ }).click()
+    await page.getByText('Resumen histórico').waitFor()
+  }
   for (const variable of [rpm, coolant]) await checkChart(page, variable)
 
   await page.getByRole('link', { name: 'Ver historial' }).click()
@@ -124,6 +135,11 @@ async function run(page: Page) {
     if (day.endsWith('14')) await page.getByText('No hay sesiones que coincidan con estas fechas.').waitFor()
   }
   const finished = page.getByRole('link', { name: /Finalizada.*Ver sesión/ })
+  const historyCuts = new Set<string | null>()
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === historyPath) historyCuts.add(url.searchParams.get('asOf'))
+  })
   const initial = page.waitForResponse(response => new URL(response.url()).pathname === historyPath)
   await finished.click()
   const cut = new URL((await initial).url()).searchParams.get('asOf')
@@ -131,6 +147,14 @@ async function run(page: Page) {
   await checkChart(page, rpm)
   await page.getByRole('button', { name: /^Mostrar mediciones/ }).click()
   await checkPages(page, rpm)
+  if (singleSession) {
+    await page.getByRole('combobox', { name: 'Variable' }).click()
+    await page.getByRole('option', { name: coolant.name }).click()
+    await consult.click()
+    await checkPages(page, coolant)
+    assert.deepEqual([...historyCuts], [cut])
+    return { sessionId, cut, measurements: records.length }
+  }
 
   // One signed-in user, warm page. Measure from the actual click through a paint opportunity
   // with the new series and its first table page present. Exclude fixture comparisons.

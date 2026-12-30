@@ -16,6 +16,9 @@ La comprobación de salud consulta el archivo sin crearlo.
 
 Para comprobar la inicialización repetida y la configuración antes de
 generar mediciones, seguir el [guion de demostración de P1](../../docs/guion-demostracion-p1.md).
+Para verificar una sola sesión de 120 DATA, el reenvío y la recreación
+de todos los servicios centrales, ejecutar la
+[corrida principal](../../docs/guion-demostracion-p1.md#verificar-la-corrida-y-la-persistencia-central).
 
 ## Aceptación integrada de P1-05
 

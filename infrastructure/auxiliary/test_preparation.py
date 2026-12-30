@@ -59,16 +59,20 @@ def configuration(e):
     assert offer["instanceId"] == CHASSIS and offer["configVersion"] == version
     assert offer["validFrom"] == BASE and offer.get("validUntil") is None
     assert offer["parameters"] == expected
-    central = json.loads(e.postgres("""
+    central = central_configuration(e)
+    assert central[:-1] == [CHASSIS, PRODUCER, version, expected, result_id, "APPLIED", version]
+    assert central[-1]
+    assert f"appliedConfigVersion={version} pendingReports=0" in e.station("configuration-status")
+    return rows, central
+
+
+def central_configuration(e):
+    return json.loads(e.postgres("""
         SELECT json_build_array(v.instance_id, r.producer_id, v.config_version, v.parameters,
                                 r.result_id, r.result, r.applied_config_version, r.received_at)
         FROM management.configuration_version v
         JOIN management.configuration_result r USING (instance_id, config_version)
     """))
-    assert central[:-1] == [CHASSIS, PRODUCER, version, expected, result_id, "APPLIED", version]
-    assert central[-1]
-    assert f"appliedConfigVersion={version} pendingReports=0" in e.station("configuration-status")
-    return rows, central
 
 
 def verify(e):

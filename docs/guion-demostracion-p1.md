@@ -71,6 +71,52 @@ servidor en el momento de la consulta. La asignación inicial comienza a
 las 12:00 UTC del 15 de enero de 2026. La fecha del simulador no modifica
 ese reloj.
 
+### Verificar la corrida y la persistencia central
+
+Preparar [Node y las dependencias del frontend](../frontend/README.md#requisitos)
+e instalar Chromium. Ejecutar desde la raíz con un puerto y una red libres.
+La prueba utiliza dos proyectos temporales propios y aplica la misma
+limpieza que la preparación automática. Puede ejecutarse por separado.
+
+```bash
+npm --prefix frontend exec -- playwright install chromium
+PFC_TEST_PORT=18155 PFC_TEST_SUBNET=10.251.155.0/24 \
+  python3 infrastructure/auxiliary/test_main_run.py
+```
+
+El [verificador](../infrastructure/auxiliary/test_main_run.py) controla el
+envío desde la consola con un máximo de 40 originales por lote. Compara las
+mediciones con el escenario y SQLite. Comprueba en SQLite cada respuesta
+`ACCEPTED` y, al reenviar los DATA aún con alimentación, cada
+`ALREADY_STORED`. Contrasta en MongoDB el contenido, la fuente y la primera
+recepción antes y después del reenvío. Tras el apagado deben quedar 122
+originales en una sola sesión finalizada.
+
+Con una cuenta de Servicio Técnico, compara las últimas mediciones y las
+tres páginas de cada variable por la API. En Chromium recorre el catálogo,
+la ficha y el histórico. Contrasta los puntos del gráfico, las filas y los
+120 detalles, incluidos los instantes de medición y recepción. Abre
+también desde el gráfico la primera muestra, una intermedia y la última
+de cada variable. Las páginas y variables de cada consulta comparten corte.
+
+Después de recrear el conjunto central, verifica que cambiaron los
+contenedores y se conservaron los volúmenes, el catálogo, los permisos,
+la configuración aplicada y los originales. Vuelve a autenticarse, repite
+la consulta por API con el corte anterior y uno nuevo y recorre la web
+con la referencia original.
+
+Para comprobar qué ocurre cuando MongoDB no confirma la escritura, ejecutar
+también las pruebas de Registros con Java 25 y Docker.
+
+```bash
+./mvnw -pl backend/records -am verify
+```
+
+`StoredDataRecordsIT` cubre la incertidumbre de escritura y la recuperación
+con la primera recepción. `RecordsIngestionControllerTests` comprueba la
+respuesta de reintento. La comparación posterior de los originales por sí
+sola no acredita que el servicio haya esperado la confirmación durable.
+
 ## Recorrido manual conectado
 
 ### Preparar una copia aislada
@@ -152,8 +198,6 @@ unset PFC_DEMO_TECHNICIAN_PASSWORD PFC_DEMO_OWNER_PASSWORD PFC_DEMO_UNASSOCIATED
 Comprobar que se conserva `appliedConfigVersion` con `pendingReports=0`.
 Abrir [la web local](http://127.0.0.1:18156/) con `tecnico-ejemplo`.
 La ficha de `000123` debe indicar que la máquina todavía no tiene sesiones.
-Hasta aquí llega la preparación. Los pasos siguientes describen el recorrido
-que se verificará a partir de esta base.
 
 ### Hora de referencia y consulta
 
@@ -176,7 +220,7 @@ aux send-pending
    muestras iniciales, intermedias y finales con el gráfico y el detalle.
    Aplicar un intervalo interno y volver a la sesión completa. Para comparar
    todas las identidades, valores, unidades y calidad, usar el
-   [recorrido en Chromium](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-06)
+   [verificador de la corrida principal](#verificar-la-corrida-y-la-persistencia-central)
    sobre sus propios datos.
 3. Reenviar la corrida idéntica y apagar. El estado final de la sesión debe
    ser **Finalizada**. Contrastar los originales y su primera recepción
@@ -192,13 +236,19 @@ aux power-status
 
 ### Persistencia y escenarios separados
 
-En la recreación central de P1-07.2 conservar el proyecto, la configuración
+Conservar el proyecto central, la configuración
 y los volúmenes `postgres_data`, `mongo_data` y `mongo_config`. Mantener
-`sqlite_data` en el proyecto de Station. Recrear el conjunto central, sin
-recargar el catálogo ni generar otra corrida. Volver a ingresar y comprobar
-las consultas, los 120 originales y su primera recepción. La prueba de
-sesiones anterior recrea solo Registros. La persistencia en los volúmenes
-no demuestra la existencia de un respaldo independiente.
+`sqlite_data` en el proyecto de Station. Con Station apagada, recrear el
+conjunto central desde la misma consola.
+
+```bash
+"${central[@]}" up -d --wait --no-build --force-recreate
+```
+
+Sin ejecutar `initialize_p1`, regenerar ni reenviar datos, volver a ingresar
+en una ventana privada y recorrer la misma sesión. Comprobar el intervalo,
+las 60 mediciones por variable y sus primeras recepciones. La persistencia
+en los volúmenes no demuestra la existencia de un respaldo independiente.
 
 | Escenario separado | Qué observar |
 |---|---|

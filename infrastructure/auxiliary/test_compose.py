@@ -87,7 +87,7 @@ def mongo(platform, expression):
 
 def snapshot(platform):
     return mongo(platform, """db.operational_records.find({},
-        {_id:0, original:1, receivedAt:1, visibleAtMicros:1, storageClass:1})
+        {_id:0, instanceId:1, recordId:1, original:1, context:1, receivedAt:1, visibleAtMicros:1, storageClass:1})
         .sort({"original.sequence":1}).toArray()""")
 
 
@@ -209,6 +209,7 @@ def web_measurements(get, originals, session=None, as_of=None):
         assert reading["unit"] == value["payload"]["unit"] and reading["quality"] == "VALID"
         assert reading["occurredAt"] == value["occurredAt"] and reading["receivedAt"] == stored["receivedAt"]
         assert reading["context"]["appliedConfigVersion"] == value["appliedConfigVersion"]
+        assert reading["context"]["sourceId"] == stored["context"]["sourceId"]
 
     def history(definition, page, chassis=CHASSIS, status=200):
         interval = {} if session else {"from": BASE, "to": END}
@@ -228,6 +229,7 @@ def web_measurements(get, originals, session=None, as_of=None):
                 assert reading["value"] == Decimal(original["payload"]["value"])
                 assert reading["unit"] == original["payload"]["unit"] and reading["quality"] == "VALID"
                 assert reading["context"]["appliedConfigVersion"] == original["appliedConfigVersion"]
+                assert reading["context"]["sourceId"] == entry["context"]["sourceId"]
 
     outside = history("engine.rpm", 2**31)
     assert outside["page"] == 2**31 and outside["total"] == 60 and outside["items"] == []

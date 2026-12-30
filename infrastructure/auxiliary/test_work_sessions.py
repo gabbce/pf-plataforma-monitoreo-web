@@ -82,6 +82,16 @@ def instant(timestamp):
     return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
 
 
+def additions(previous, current):
+    # The sender can deliver recent readings before older pending ones.
+    # A later snapshot sorted by sequence may fill gaps anywhere in the list.
+    remaining = {row["recordId"]: row for row in current}
+    assert len(remaining) == len(current)
+    for row in previous:
+        assert remaining.pop(row["recordId"], None) == row, row["recordId"]
+    return remaining.values()
+
+
 def live(e, start_sync, get, second, history):
     print("Checking continuous acquisition and automatic delivery with the machine open", flush=True)
     e.postgres("""INSERT INTO management.parameter_assignment
@@ -116,10 +126,10 @@ def live(e, start_sync, get, second, history):
             assert current["workSessionId"] == third and current["status"] == "IN_PROGRESS"
         wait_for("recovered")
         resumed = snapshot(e.platform)
-        assert len(resumed) > len(before) and resumed[:len(before)] == before
+        delivered = additions(before, resumed)
         # Both signals must include samples acquired during the outage, delivered after it.
         cutoff = instant(frozen["asOf"])
-        delayed = {row["original"]["definitionId"] for row in resumed[len(before):]
+        delayed = {row["original"]["definitionId"] for row in delivered
                    if lost < instant(row["original"]["occurredAt"]) < cutoff < instant(row["receivedAt"])}
         assert delayed == {"engine.rpm", "engine.coolant_temperature"}, delayed
         print("Both variables acquired offline and delivered on reconnection", flush=True)
@@ -145,7 +155,7 @@ def live(e, start_sync, get, second, history):
     run(*e.auxiliary, "up", "-d", "--force-recreate", "--wait", "--no-build")
     local = e.query("SELECT record_id,occurred_at,delivery FROM operational_record ORDER BY sequence")
     final = snapshot(e.platform)
-    assert final[:len(resumed)] == resumed
+    additions(resumed, final)
     assert len(local) == len({row[0] for row in local})
     assert local == [(row["original"]["recordId"], row["original"]["occurredAt"], "CONFIRMED") for row in final]
     first = final[0]["original"]["workSessionId"]
