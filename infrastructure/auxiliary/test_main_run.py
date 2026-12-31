@@ -123,6 +123,9 @@ def verify(e):
     assert inventory(e) == entities and central_configuration(e) == applied
     assert snapshot(e.platform) == stored
     consult(e, session, stored[1:-1], latest)
+    print("Checking browser restart with and without persistent access and after logout", flush=True)
+    with observing(e, "access-restart-compose.ts", e.folder):
+        pass
 
 
 if __name__ == "__main__":

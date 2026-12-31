@@ -16,8 +16,9 @@ y los [escenarios EV/PT][ev] definen el alcance de cada referencia.
   relojes, respuestas, fallos de escritura o interacciones en Chromium.
   Una captura documenta un estado visible. Los cambios en el tiempo se
   comprueban con los verificadores.
-- **Validación pendiente.** La revisión con el responsable corresponde a
-  [#58][revision] y la resolución de bloqueantes y el cierre a [#59][cierre].
+- **Revisión con el responsable.** [#58][revision] documenta las observaciones
+  y los ajustes aprobados. [#59][cierre] consolida la evidencia para la
+  revisión final de P1. Las pruebas finales PT-01 y PT-04 quedan fuera.
   Las [referencias de diseño][diseno] y el [cierre visual en Figma][figma]
   sirven para comparar la interfaz. La consulta a la empresa y la validación
   física son independientes de esta evidencia.
@@ -75,10 +76,10 @@ e independientes del vencimiento de actividad del criterio 11.
 |---|---|---|
 | 15 | Integridad visual · Ficha, Histórico. [Selección][workspace], [histórico][historial] y [gráfico][grafico]. | **Conectado** · [Hora completa][principal] y [consulta filtrada][web]. Comparar IDs, valores, unidades, calidad, última muestra, total y páginas bajo el mismo corte y sesión. [Ficha abierta][live] conserva la selección manual al iniciar otro ciclo. **Controlado** · [Series][series], [sesiones][pruebasesiones] y [navegador][ui]. Comprobar muestra única, huecos sin unir, fin exclusivo, sesión vacía, ausencia de sesión y error. |
 | 16 | Selección de muestras · Ficha, Histórico. [Puntos][puntos] y [detalle][detalle]. | **Controlado** · [Chromium][ui] con puntos densos y coincidentes. Recorrer el eje X, comprobar guía y cuadro opaco con instante, valor, unidad y calidad. El clic debe abrir el punto resaltado. Recorrer coincidencias con teclado y controles táctiles. **Conectado** · [Correspondencia entre punto, fila y panel][web]. |
-| 17 | Ampliación y lectura · Ficha, Histórico. [Gestos][gestos], [ventana][ventana] y [tabla][tabla]. | **Controlado** · [Intervalos][zoom] y [Chromium][ui]. Arrastrar y usar pinza sin abrir el detalle. Ampliar y restablecer por gráfico con período y corte comunes. Comprobar ejes, leyendas, selección y ampliación tras refrescar. Abrir la tabla compacta inicialmente plegada, activar filas, consultar y paginar sin perder foco ni posición. Pendiente valorar el uso táctil con el responsable. |
+| 17 | Ampliación y lectura · Ficha, Histórico. [Gestos][gestos], [ventana][ventana] y [tabla][tabla]. | **Controlado** · [Intervalos][zoom] y [Chromium][ui]. Arrastrar y usar pinza sin abrir el detalle. Ampliar y restablecer por gráfico con período y corte comunes. Comprobar ejes, leyendas, selección y ampliación tras refrescar. Abrir la tabla compacta inicialmente plegada, activar filas, consultar y paginar sin perder foco ni posición. La emulación táctil cubre los gestos en Chromium. |
 | 18 | Vigencia web · Acceso. [Sesiones][sesionesweb] y [actividad web][sesioncliente]. | **Controlado** · [Gestión][pruebaauth] y [navegador][ui]. Vencimiento efectivo al primero de 4 h de inactividad y 12 h absolutas. Renovación por interacción o cada 5 min en primer plano visible. Aviso 5 min antes si requiere ingreso manual. El sondeo y el segundo plano no renuevan ni restauran el acceso. |
-| 19 | Recordarme · Acceso. [Ingreso][ingreso], [credencial persistente][sesionesweb] y [restauración][sesioncliente]. | **Controlado** · [Gestión][pruebaauth], [cliente][pruebacliente] y [pestañas][ui]. Opción desmarcada, nuevo ingreso sin persistencia, rotación con límite fijo de 30 días desde la autenticación original. Revalidar identidad y permisos antes de recuperar contexto. Cortar reintentos ante denegación. Revocar al salir incluso con sesión vencida y varias pestañas. Revisar la reapertura real en #58. |
-| 20 | Adaptación y respuesta · Ficha, Histórico, Acceso. [Ingreso][ingreso], [vistas][vistas] y [consulta][historial]. | **Controlado** · [Chromium][ui] comprueba centrado bajo la cabecera, márgenes de navegación y agrupación del título y descripción en máquinas y mediciones. **Conectado** · [Recorrido][web] a 1366, 768 y 360 px. Contrastar las [capturas](#capturas-conectadas) y la [medición](#respuesta-de-la-consulta-histórica). La usabilidad requiere revisión conjunta. |
+| 19 | Recordarme · Acceso. [Ingreso][ingreso], [credencial persistente][sesionesweb] y [restauración][sesioncliente]. | **Conectado** · [Reabrir Chromium][reapertura] con el mismo perfil tras cerrar el proceso. Exigir ingreso sin persistencia, recuperar la ficha con «Recordarme» y volver a exigir ingreso tras salir explícitamente. **Controlado** · [Gestión][pruebaauth], [cliente][pruebacliente] y [pestañas][ui]. Rotación con límite fijo de 30 días desde la autenticación original. Revalidar identidad y permisos, cortar reintentos ante denegación y revocar al salir incluso con sesión vencida y varias pestañas. |
+| 20 | Adaptación y respuesta · Ficha, Histórico, Acceso. [Ingreso][ingreso], [vistas][vistas] y [consulta][historial]. | **Controlado** · [Chromium][ui] comprueba centrado bajo la cabecera, márgenes de navegación y agrupación del título y descripción en máquinas y mediciones. **Conectado** · [Recorrido][web] a 1366, 768 y 360 px. Contrastar las [capturas](#capturas-conectadas), la [medición](#respuesta-de-la-consulta-histórica) y la [revisión con el responsable][revision]. |
 
 ## Capturas conectadas
 
@@ -140,26 +141,34 @@ defecto en [Compose][compose]) regula cuándo pedir cambios. La respuesta a
 «Consultar» mide otra operación. Ninguna de las dos cifras determina la
 latencia desde la adquisición ni la capacidad bajo carga concurrente.
 
-## Revisión conjunta pendiente
+## Revisión conjunta y límites
 
-- Repetir el [recorrido manual][guion] con el responsable. Revisar ingreso,
-  selección de ciclo, fechas, intervalo, pérdida de enlace y recuperación.
-  Comparar los tres estados y la presentación de los dos tipos de cierre.
-- Recorrer los criterios 15 a 20. Identificar cuándo se usa un reloj
-  controlado, una respuesta simulada o emulación táctil. Revisar la
-  reapertura con y sin persistencia y la revocación entre pestañas.
-- Para cada observación anotar criterio, escenario, resultado esperado,
-  resultado observado, reproducción e impacto. Separar bloqueantes del
-  cierre y oportunidades para P2.
-- El entorno local usa HTTP. Para la [demo desplegada][tls] quedan por
-  verificar el certificado y la confianza de la entrada HTTPS y, por
-  separado, el protocolo, la identidad y la confianza del salto interno.
+El [registro de la revisión][observaciones] conserva el comportamiento
+esperado y observado, la reproducción y el impacto. El [guion][repetir]
+permite repetir los cuatro escenarios sin alterar la hora de referencia.
+
+| Criterios relacionados | Qué revisar en la versión ajustada |
+|---|---|
+| 10–12 y 15 | El [aviso de fin][avisos] distingue un cierre de la pérdida de actualidad. «Finalización sin confirmar» conserva el fin vacío. Un cierre explícito y uno inferido se presentan igual. |
+| 09, 12 y 15 | El [aviso de nuevo ciclo][avisos] sigue visible al consultar las tendencias. La ficha sigue automáticamente el ciclo o conserva la selección manual. Una nueva señal del mismo ciclo no anuncia un inicio. |
+| 13, 15 y 16 | Las [cruces ámbar][puntos] distinguen muestras sin valor utilizable de los puntos rojos válidos. La línea se interrumpe y el detalle conserva la calidad. |
+| 02 y 03 | La [comprobación de salud][salud] distingue el servicio HTTP del simulador en consola. El [recorrido continuo][vivo] verifica por separado el avance local durante el corte y la entrega posterior. |
+
+La revisión corresponde al responsable del proyecto. La adquisición es
+simulada y el entorno local usa HTTP. Para la [demo desplegada][tls] quedan
+por verificar el certificado y la confianza de la entrada HTTPS y, por
+separado, el protocolo, la identidad y la confianza del salto interno.
 
 [p1]: https://docs.google.com/document/d/1HEcfnedONjGtWyyDrDRskmFqxkQ3vq_fDSl03aKEdiA/edit?tab=t.oa8mg6w5a8fu
 [traza]: https://docs.google.com/document/d/1DhqE3VO6oTLWiWkDSnQxOZMqx_2QpAl2phJYV9dCLEU/edit
 [ev]: https://docs.google.com/document/d/10MyDRSAXaBPo9lOtr39y4P6I29kgWWlSlyNNiDZDMLY/edit
 [base]: https://github.com/gabbce/pf-plataforma-monitoreo-web/commit/9796b4cdb5705efd40074c256b8c09d34b6aa3e6
 [revision]: https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/58
+[observaciones]: https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/58#issuecomment-8261859404
+[repetir]: guion-demostracion-p1.md#repetir-las-observaciones-de-la-revisión-conjunta
+[avisos]: ../frontend/src/components/session-controls.tsx
+[salud]: ../infrastructure/auxiliary/compose.yaml
+[reapertura]: ../frontend/browser/access-restart-compose.ts
 [cierre]: https://github.com/gabbce/pf-plataforma-monitoreo-web/issues/59
 [guion]: guion-demostracion-p1.md
 [tls]: guion-demostracion-p1.md#despliegue-de-la-demo

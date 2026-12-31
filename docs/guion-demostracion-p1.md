@@ -109,6 +109,22 @@ la configuración aplicada y los originales. Vuelve a autenticarse, repite
 la consulta por API con el corte anterior y uno nuevo y recorre la web
 con la referencia original.
 
+Al final de esa misma prueba, el [recorrido de reapertura](../frontend/browser/access-restart-compose.ts)
+inicia Chromium con dos perfiles temporales independientes. En cada caso
+se autentica, cierra el navegador completo sin salir de la cuenta y lo
+abre de nuevo con el mismo perfil, sin copiar cookies ni simular respuestas.
+
+- Con «Recordarme» desmarcado, la restauración debe devolver 401 y la web
+  debe pedir las credenciales sin mostrar el catálogo.
+- Con «Recordarme» marcado, la restauración debe devolver 200 y permitir
+  consultar la sesión finalizada de `000123`. Cerrar sesión desde la web y
+  reabrir Chromium debe volver a exigir el ingreso.
+
+Estos casos cubren un cierre normal con el perfil de prueba de Chromium.
+La restauración de pestañas tras un fallo o por preferencias del navegador
+puede conservar cookies de sesión. Los límites de vigencia y la revocación
+en el servidor se comprueban por separado con reloj controlado.
+
 Para comprobar qué ocurre cuando MongoDB no confirma la escritura, ejecutar
 también las pruebas de Registros con Java 25 y Docker.
 
@@ -282,6 +298,69 @@ PFC_TEST_PORT=18162 PFC_TEST_SUBNET=10.251.162.0/24 python3 infrastructure/auxil
 | [Modos de simulación](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-05) | Diez minutos generan 20 DATA. El modo real respeta la duración configurada. El modo continuo retoma el avance tras reiniciar y permanece detenido tras una parada explícita. |
 | [Ficha abierta en Chromium](../infrastructure/auxiliary/README.md#aceptación-integrada-de-p1-06) | Con la ficha abierta, iniciar la corrida continua por consola. Cortar solo el enlace del emisor. Aumentan los registros locales y la antigüedad, con calidad válida y la web disponible. La pérdida de vigencia no informa de una detención mecánica. Al reconectar, ambas variables se actualizan sin recarga ni envío manual y el histórico mantiene los filtros. |
 | [Reinicio sin adquisición activa](../infrastructure/auxiliary/README.md#recuperación-sin-corrida-activa) | Comprobar la cola en SQLite, el mismo ciclo tras reiniciar, la primera recepción del reenvío y las fuentes a ambos lados de la medianoche. Contrastar el corte previo con el actualizado. |
+
+### Repetir las observaciones de la revisión conjunta
+
+Usar otra [copia aislada](#preparar-una-copia-aislada) y completar solo
+la inicialización. Para abreviar la espera después de un corte abrupto,
+se puede ejecutar este bloque **antes de iniciar esa copia**, en una
+consola nueva dedicada a la prueba.
+
+```bash
+export STATION_SESSIONS_ACTIVITY_INTERVAL=PT5S
+export PFC_SESSIONS_ACTIVITY_MAX_AGE=PT30S
+export PFC_SESSIONS_INACTIVITY=PT1M
+```
+
+Así se envía actividad cada cinco segundos y se limita su antigüedad a
+30 segundos para admitir el umbral de un minuto. Estos valores son de
+prueba. Cerrar la consola después de detener la copia. La verificación
+del límite normal de 60 minutos usa el reloj controlado de Registros.
+
+Después de inicializar la copia, guardar el ejemplo
+JSON de [señales y calidad](../infrastructure/auxiliary/README.md#señales-y-calidad)
+en `.runtime/senales.json`, con permiso de lectura para el usuario del
+contenedor. El archivo solo debe contener las etapas simuladas. En esa
+misma consola habilitar el envío automático y lanzar la simulación.
+
+```bash
+sync=("${station[@]}" -f infrastructure/auxiliary/compose.sync.yaml)
+"${sync[@]}" up -d --wait --no-build
+start_cycle() {
+  aux power-on
+  "${station[@]}" run -d --rm --no-deps \
+    -v "$stage/.runtime/senales.json:/app/senales.json:ro" \
+    auxiliary simulate --simulation.mode=continuous --simulation.scenario=/app/senales.json
+}
+start_cycle
+```
+
+Mantener la ficha en primer plano y desplazarse hasta las tendencias.
+Esperar a que se registren muestras de falla y recuperación antes del
+apagado. Con la configuración de referencia se conserva un par por minuto.
+
+1. Apagar Station con `aux power-off` y enlace disponible. Buscar el aviso «Sesión
+   finalizada» con el instante del cierre. Debe desaparecer a los ocho
+   segundos sin capturar el foco ni impedir la interacción con el gráfico.
+2. Ejecutar `start_cycle`. Comprobar el aviso «Nueva sesión de trabajo» y el
+   cambio automático. Repetir con una selección histórica manual. El aviso
+   debe aparecer una sola vez y la selección debe conservarse.
+3. Revisar el tramo de falla de sensor. La cruz y su resaltado deben verse en
+   ámbar oscuro. Contrastar con los puntos rojos válidos, incluido el cero.
+   No debe haber línea entre los dos extremos de la interrupción.
+4. Comprobar la salud de ambos contenedores con `"${station[@]}" ps --all`.
+   Contrastar dos lecturas de `aux simulation-status` separadas por un intervalo de
+   adquisición. La comprobación del proceso y del archivo SQLite por sí
+   sola no garantiza que avance la corrida ni que se entreguen los datos.
+
+Con la sesión actual en curso, ejecutar `aux power-cut` y esperar al
+vencimiento de la última señal vigente (60 min por defecto).
+Comprobar «Finalización sin confirmar» sin hora de fin ni aviso de cierre.
+Ejecutar `start_cycle` y revisar en el histórico la última ocurrencia del ciclo
+anterior, incluidas las mediciones pendientes que lleguen al reconectar.
+El fin debe presentarse igual que en un apagado ordenado. El tiempo de
+alimentación no equivale a tiempo productivo. Terminar con `aux power-off`
+y detener la copia como se indica en [Persistencia](#persistencia-y-escenarios-separados).
 
 ### Límites con reloj o respuestas controladas
 
