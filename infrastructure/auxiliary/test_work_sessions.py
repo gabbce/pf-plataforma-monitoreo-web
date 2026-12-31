@@ -124,6 +124,7 @@ def live(e, start_sync, get, second, history):
             lost = instant(get("work-sessions/latest")["asOf"])
             run_id, initial_count = continuous_progress(e)
             wait_for("stale")
+            assert run("docker", "inspect", "--format", "{{.State.Health.Status}}", worker) == "healthy"
             same_run, current_count = continuous_progress(e)
             assert same_run == run_id and current_count > initial_count
             assert snapshot(e.platform) == before

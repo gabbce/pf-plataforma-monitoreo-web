@@ -66,6 +66,8 @@ Al editar el intervalo, introduce las dos fechas en hora argentina. El inicio
 se incluye y el fin se excluye. Solo cambian las tendencias. El cliente
 reutiliza el corte UTC del servidor en el resumen, las dos series y todas
 sus páginas. La ficha no deduce ausencias por distancia entre puntos.
+Los puntos rojos representan valores válidos. Una cruz ámbar debajo del
+trazado identifica una muestra sin valor utilizable e interrumpe la línea.
 
 ### Actualización automática de la ficha
 
@@ -75,6 +77,12 @@ y sigue los siguientes. Cada consulta completa reúne el selector, el resumen
 y todas las páginas de las tendencias bajo un nuevo corte de Registros.
 Gestión aporta por separado el último contacto autenticado de la máquina.
 La actualización funciona con cualquier Station autorizada.
+
+Al detectar un nuevo ciclo o la finalización del último, la ficha muestra
+un aviso durante ocho segundos, visible también al consultar los gráficos.
+El aviso no mueve el foco ni desplaza la página. La primera carga, la
+selección manual y la recuperación de actividad del mismo ciclo no disparan
+avisos de inicio. «Finalización sin confirmar» no anuncia un cierre.
 
 Con inicio conocido, «Tiempo transcurrido» mide desde el inicio del ciclo
 en curso hasta el corte. Al finalizar se muestra la duración informada por

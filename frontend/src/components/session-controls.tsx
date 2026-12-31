@@ -1,5 +1,5 @@
-import { useRef, useState, type Ref } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { useEffect, useRef, useState, type Ref } from 'react'
+import { ChevronDown, CirclePlay, CircleStop } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -17,6 +17,41 @@ const labels = {
 export function SessionStatus({ status }: { status: WorkSession['status'] }) {
   const theme = status === 'END_UNCONFIRMED' ? 'bg-amber-50 text-amber-900' : 'bg-muted'
   return <span className={`inline-flex w-fit rounded-md px-3 py-1 text-sm font-semibold ${theme}`}>{labels[status]}</span>
+}
+
+export function SessionChangeNotice({ latest }: { latest: WorkSession | null }) {
+  const [previous, setPrevious] = useState(latest)
+  const [notice, setNotice] = useState<WorkSession>()
+  if (previous?.workSessionId !== latest?.workSessionId || previous?.status !== latest?.status) {
+    setPrevious(latest)
+    // A fresh pulse can resume the same unconfirmed cycle without a new start.
+    if (latest?.status === 'FINISHED' || previous?.workSessionId !== latest?.workSessionId) {
+      setNotice(latest ?? undefined)
+    }
+  }
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(undefined), 8000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  const finished = notice?.status === 'FINISHED'
+  const Icon = finished ? CircleStop : CirclePlay
+  const time = finished ? notice.endedAt : notice?.startedAt
+  return (
+    <div role="status" aria-atomic="true" className="pointer-events-none fixed inset-x-3 top-4 z-40 flex justify-center">
+      {notice && (
+        <div className="flex items-center gap-3 rounded-lg bg-foreground px-4 py-3 text-sm text-background shadow-lg">
+          <Icon aria-hidden="true" className="size-5 shrink-0" />
+          <div className="flex flex-wrap gap-x-3">
+            <strong>{finished ? 'Sesión finalizada' : 'Nueva sesión de trabajo'}</strong>{' '}
+            {time && <time dateTime={time}>{sessionTime(time)}</time>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function sessionLabel(session: WorkSession) {
@@ -49,7 +84,7 @@ export function SessionSelector({ trigger, session, recent, previous, newCycle, 
   return (
     <section aria-label="Sesión de trabajo" className="grid gap-5 rounded-lg bg-muted/60 p-3 md:p-5 xl:grid-cols-2 xl:items-center">
       <div className="grid gap-2">
-        {newCycle && <p role="status" className="text-sm font-medium">Comenzó una nueva sesión de trabajo.</p>}
+        {newCycle && <p className="text-sm font-medium">Comenzó una nueva sesión de trabajo.</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-2">
           <h2 className="text-sm font-semibold">Sesión de trabajo</h2>
           {previous && recent.length > 0 && (

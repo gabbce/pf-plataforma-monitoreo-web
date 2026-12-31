@@ -52,7 +52,7 @@ export function MeasurementPoints({ bounds, visible, records, active, name, orig
     ? <circle key={reading.recordId} data-record-id={reading.recordId} className="recharts-dot"
         cx={x} cy={y} r={3} fill="var(--color-value)" />
     : <path key={reading.recordId} data-record-id={reading.recordId} transform={`translate(${x} ${y})`}
-        d="M-4 -4L4 4M-4 4L4 -4" stroke="var(--destructive)" strokeWidth={2} />
+        d="M-4 -4L4 4M-4 4L4 -4" stroke="var(--chart-invalid)" strokeWidth={2} />
   ), [points])
   if (!area) return null
   const focus = points.find(point => point.reading.recordId === active?.recordId)
@@ -80,7 +80,7 @@ export function MeasurementPoints({ bounds, visible, records, active, name, orig
         <line data-guide="" x1={focus.x} x2={focus.x} y1={area.y} y2={area.y + area.height + 14}
           stroke="var(--muted-foreground)" strokeDasharray="4 3" />
         <circle cx={focus.x} cy={focus.y} r={6} fill={focus.valid ? 'var(--color-value)' : 'none'}
-          stroke={focus.valid ? 'var(--background)' : 'var(--destructive)'} strokeWidth={2} />
+          stroke={focus.valid ? 'var(--background)' : 'var(--chart-invalid)'} strokeWidth={2} />
       </g>}
       {drag && <rect {...drag} y={area.y} height={area.height} fill="var(--color-value)" opacity={0.16} pointerEvents="none" />}
     </g>

@@ -4,7 +4,7 @@ import { Link, useLocation, useMatch, useNavigate } from 'react-router'
 import { MachinePage } from '@/components/app-layout'
 import { EmptyStatus, LoadingStatus, QueryError } from '@/components/query-feedback'
 import { ReadingSummary } from '@/components/reading-summary'
-import { SessionPeriod, SessionSelector } from '@/components/session-controls'
+import { SessionChangeNotice, SessionPeriod, SessionSelector } from '@/components/session-controls'
 import { Button } from '@/components/ui/button'
 import { formatMeasurementTime, toChartSamples } from '@/readings'
 import { useQuery } from '@/use-query'
@@ -117,6 +117,7 @@ function SessionWorkspace({ machine, onExpire, source, onDenied }: Props & { onD
 
   return (
     <MachinePage chassis={chassis}>
+      {latest !== undefined && <SessionChangeNotice latest={latest} />}
       <div className="grid grid-cols-[1fr_auto] items-center gap-1.5">
         <h1 className="text-2xl font-bold tracking-tight md:text-4xl">Chasis {chassis}</h1>
         <Button asChild className="min-h-11"><Link to={path + '/historico'} aria-label="Ver historial">

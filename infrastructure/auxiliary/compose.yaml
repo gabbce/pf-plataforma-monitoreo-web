@@ -22,7 +22,14 @@ services:
     volumes:
       - sqlite_data:/var/lib/station
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/actuator/health"]
+      test:
+        - CMD-SHELL
+        - |
+          if grep -zFxq -e simulate -e resume-simulation /proc/1/cmdline; then
+            test -s "$$STATION_STORAGE_SQLITE_PATH" && test -r "$$STATION_STORAGE_SQLITE_PATH" && test -w "$$STATION_STORAGE_SQLITE_PATH"
+          else
+            exec curl -fsS http://127.0.0.1:8090/actuator/health
+          fi
       interval: 5s
       timeout: 5s
       retries: 12

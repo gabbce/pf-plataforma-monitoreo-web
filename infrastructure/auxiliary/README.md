@@ -12,7 +12,12 @@ se ejecuta con UID y GID `10001`. El volumen `pfc-auxiliary_sqlite_data` se
 monta en `/var/lib/station`, donde el auxiliar abre `station.sqlite` con
 SQLite JDBC 3.54.1.0. La ruta se define mediante la propiedad
 `station.storage.sqlite-path`. El arranque normal requiere una base provisionada.
-La comprobación de salud consulta el archivo sin crearlo.
+El servicio comprueba la salud mediante HTTP y consulta el archivo sin crearlo.
+Los comandos `simulate` y `resume-simulation` se ejecutan sin servidor HTTP.
+En esos contenedores Compose comprueba que el proceso de simulación esté activo
+y que el archivo SQLite tenga contenido y permisos de lectura y escritura.
+Para verificar el avance de la adquisición, comparar la posición que informa
+`simulation-status` en dos instantes.
 
 Para comprobar la inicialización repetida y la configuración antes de
 generar mediciones, seguir el [guion de demostración de P1](../../docs/guion-demostracion-p1.md).

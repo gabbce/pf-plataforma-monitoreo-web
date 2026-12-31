@@ -507,6 +507,7 @@ for (const width of [360, 768, 1366]) {
     await selector.click()
     await page.getByRole('option', { name: /Finalizada/ }).click()
     await page.getByText('Resumen histórico').waitFor()
+    assert.equal(await page.getByText(/Nueva sesión de trabajo|Sesión finalizada/).count(), 0)
     assert.equal(await page.getByText(/Medición hace|Vigencia desconocida|^Vigente$|Desactualizada/).count(), 0)
     const rpm = page.locator('figure[aria-label="Tendencia de RPM del motor"]')
     const zero = rpm.locator('.recharts-dot')
@@ -748,6 +749,8 @@ test('without new samples the same cycle follows server activity, age, freshness
     endedAt = end && '2026-01-15T' + end + 'Z'
     await page.clock.runFor(3_000)
     await page.getByText(label, { exact: true }).waitFor()
+    assert.equal(await page.getByText('Sesión finalizada', { exact: true }).count(), state === 'FINISHED' ? 1 : 0)
+    assert.equal(await page.getByText('Nueva sesión de trabajo', { exact: true }).count(), 0)
     const live = state === 'IN_PROGRESS'
     if (live) await panel.getByText(age, { exact: true }).waitFor()
     else assert.equal(await panel.getByText('Antigüedad').count(), 0)
@@ -757,6 +760,13 @@ test('without new samples the same cycle follows server activity, age, freshness
     assert.equal(await page.getByText('Desactualizada', { exact: true }).count(), live ? 1 : 0)
     assert.equal(await chart.locator('.recharts-dot').count(), 1)
   }
+  const notice = page.locator('[role="status"]').filter({ hasText: 'Sesión finalizada' })
+  await notice.getByText(/10:11:06/).waitFor()
+  await panel.getByRole('button', { name: /Cerrar/ }).first().click()
+  await page.clock.runFor(6_000)
+  assert.ok(await notice.isVisible())
+  await page.clock.runFor(3_000)
+  assert.equal(await notice.count(), 0)
 })
 
 test('a failed refresh retains the last complete summary until automatic recovery', async context => {
@@ -882,6 +892,10 @@ for (const choice of ['automatic', 'previous', 'interval']) {
     }
     await startNextCycle(page)
     await page.clock.runFor(3_000)
+    const notice = page.getByRole('status').filter({ hasText: 'Nueva sesión de trabajo' })
+    await notice.getByText(/09:12:00/).waitFor()
+    assert.ok(await notice.evaluate(element => getComputedStyle(element).position === 'fixed' &&
+      getComputedStyle(element).pointerEvents === 'none'))
     if (choice !== 'automatic') {
       const follow = page.getByRole('button', { name: 'Ver sesión actual' })
       await follow.waitFor()
@@ -965,6 +979,24 @@ test('no sessions never falls back to machine readings or series', async context
   await openDetail(page)
   await page.getByText('Esta máquina aún no tiene sesiones de trabajo.').waitFor()
   assert.deepEqual(calls, [])
+})
+
+test('invalid samples and their focus ring use amber and stay distinct from valid dots', async context => {
+  const page = await openPage(context)
+  const sample = latestExample.value.items[0].measurement
+  const items = [{ ...sample, quality: 'INVALID', value: null, occurredAt: '2026-01-15T12:06:00Z',
+    recordId: '00000000-0000-4000-8000-000000000009' }, sample]
+  await page.route(url => url.pathname.endsWith('/measurements/history') &&
+    url.searchParams.get('definitionId') === sample.definitionId, route =>
+    route.fulfill({ json: { asOf: current.value.asOf, items, total: items.length, size: 100, page: 1 } }))
+  await openDetail(page)
+  const chart = page.getByRole('figure', { name: 'Tendencia de RPM del motor' })
+  const cross = chart.locator('path[data-record-id]')
+  const stroke = await cross.evaluate(node => getComputedStyle(node).stroke)
+  assert.equal(stroke, 'rgb(161, 98, 7)')
+  assert.notEqual(stroke, await chart.locator('.recharts-dot').evaluate(node => getComputedStyle(node).fill))
+  await cross.hover()
+  assert.equal(await chart.locator('[data-guide] + circle').evaluate(node => getComputedStyle(node).stroke), stroke)
 })
 
 async function openWithOverlaps(context: TestContext, width: number, freezeRefresh = false) {

@@ -70,6 +70,7 @@
     --input: var(--border);
     --ring: var(--primary);
     --chart-1: var(--brand);
+    --chart-invalid: #a16207;
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
