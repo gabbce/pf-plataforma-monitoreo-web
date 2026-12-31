@@ -6,9 +6,9 @@ Forma parte del Proyecto Final de Carrera de **Gabriel Canavesio**, de Ingenier�
 
 ## Estado del proyecto
 
-El diseño de Station, plataforma e integración está aprobado. La rama del Prototipo 1 contiene las bases ejecutables de Java y de la interfaz web. El avance de cada incremento se consulta en GitHub.
+El Prototipo 1 está cerrado. La etiqueta `p1` identifica la versión aprobada y `main` es la base para continuar el desarrollo.
 
-El primer incremento prevé un flujo acotado desde la recepción hasta la consulta de datos. Las secciones de alcance y arquitectura describen el sistema objetivo. La sección de preparación indica qué se puede compilar y ejecutar localmente en esta rama.
+El [guion de demostración](docs/guion-demostracion-p1.md) permite generar una sesión con el simulador de Station, enviar mediciones y consultarlas en la web. Cada ejecución puede partir de bases vacías. La [cobertura de P1](docs/cobertura-p1.md) distingue los escenarios simulados de la validación física pendiente. Las secciones de alcance y arquitectura describen el sistema objetivo.
 
 ## Propósito y alcance
 
@@ -106,12 +106,21 @@ y el repositorio conserva el código y las instrucciones de uso.
 
 ## Preparación del repositorio
 
-Para obtener la base del Prototipo 1:
+Para trabajar sobre la rama principal, ejecutar los siguientes comandos.
 
 ```sh
-git clone --branch feat/prototipo-1 https://github.com/gabbce/pf-plataforma-monitoreo-web.git
+git clone https://github.com/gabbce/pf-plataforma-monitoreo-web.git
 cd pf-plataforma-monitoreo-web
 ```
+
+Para reproducir la entrega aprobada en una copia independiente, ejecutar desde el directorio que contendrá esa copia.
+
+```sh
+git clone --branch p1 --single-branch https://github.com/gabbce/pf-plataforma-monitoreo-web.git pfc-p1
+cd pfc-p1
+```
+
+La copia de la etiqueta queda en modo `HEAD` separado. Seguir el [guion de P1](docs/guion-demostracion-p1.md) desde la raíz de esa copia.
 
 ### Organización de la base
 
